@@ -1,20 +1,16 @@
 import { NextResponse } from 'next/server';
 import { guardAdminRequest, guardRequest } from '@/lib/api-guard';
 import { isSettingsOnlyAuth } from '@/lib/auth';
-import { applyUpdateAndRestart, checkForUpdates, detectInstallTarget, getUpdaterStatus } from '@/lib/auto-updater';
+import { isTrustedLocalRequest } from '@/lib/local-request';
+import {
+  applyUpdateAndRestart,
+  checkForUpdates,
+  detectInstallTarget,
+  getUpdaterStatus,
+  triggerPendingDownload,
+} from '@/lib/auto-updater';
 
 export const runtime = 'nodejs';
-
-function isLocalDesktopLoopback(req: Request): boolean {
-  try {
-    if (req.headers.get('x-forwarded-for') || req.headers.get('x-real-ip')) return false;
-    const hostHeader = (req.headers.get('host') || '').toLowerCase();
-    const hostName = hostHeader.split(':')[0];
-    return hostName === '127.0.0.1' || hostName === 'localhost' || hostName === '[::1]';
-  } catch {
-    return false;
-  }
-}
 
 /**
  * GET /api/updater
@@ -26,9 +22,13 @@ export async function GET(req: Request) {
   if (guarded) return guarded;
   const url = new URL(req.url);
   const force = url.searchParams.get('force') === '1';
+  const idle = url.searchParams.get('idle') !== '0';
   const current = getUpdaterStatus();
+  if (current.state === 'available' && idle) {
+    return NextResponse.json(triggerPendingDownload());
+  }
   if (force || current.state === 'idle' || (current.checkedAt && Date.now() - current.checkedAt > 30 * 60 * 1000)) {
-    const updated = await checkForUpdates(force);
+    const updated = await checkForUpdates(force, { allowDownload: idle || force });
     return NextResponse.json(updated);
   }
   return NextResponse.json(current);
@@ -41,7 +41,7 @@ export async function GET(req: Request) {
  */
 export async function POST(req: Request) {
   const allowLocalDesktop =
-    isSettingsOnlyAuth() && detectInstallTarget().canSelfUpdate && isLocalDesktopLoopback(req);
+    isSettingsOnlyAuth() && detectInstallTarget().canSelfUpdate && isTrustedLocalRequest(req);
   if (!allowLocalDesktop) {
     const guarded = guardAdminRequest(req);
     if (guarded) return guarded;
@@ -58,6 +58,14 @@ export async function POST(req: Request) {
     return NextResponse.json(result, { status: result.ok ? 200 : 400 });
   }
 
-  const status = await checkForUpdates(true);
+  if (body.action === 'download') {
+    const status = triggerPendingDownload();
+    if (status.state === 'idle' || status.state === 'error') {
+      return NextResponse.json(await checkForUpdates(true, { allowDownload: true }));
+    }
+    return NextResponse.json(status);
+  }
+
+  const status = await checkForUpdates(true, { allowDownload: true });
   return NextResponse.json(status);
 }

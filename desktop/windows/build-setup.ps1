@@ -1,5 +1,5 @@
 ﻿param(
-  [string]$Version = "1.2.10",
+  [string]$Version = "1.2.14",
   [string]$SrcDir = "f:\VibeCoding\12聚合影视\dist\LuminaTV-Windows-x64",
   [string]$OutFile = "f:\VibeCoding\12聚合影视\dist\LuminaTV-Setup-Windows-x64.exe",
   [string]$CertVaultDir = "J:\nexatunnel-秘密基地\LuminaTV"
@@ -37,6 +37,8 @@ function Sign-Binary([string]$FilePath, $Cert) {
 
 $appStageDir = Join-Path $SrcDir "app"
 if (Test-Path $appStageDir) {
+  & node (Join-Path $repoRoot "scripts\prepare-package-env.mjs") $appStageDir
+  if ($LASTEXITCODE -ne 0) { throw "prepare-package-env failed with exit code $LASTEXITCODE" }
   [System.IO.File]::WriteAllText((Join-Path $appStageDir "lumina-version.txt"), $Version, (New-Object System.Text.UTF8Encoding $false))
 }
 

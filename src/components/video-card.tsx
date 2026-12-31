@@ -281,6 +281,7 @@ export function AggregatedCard({
         className="flex h-full cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/60"
         role="button"
         tabIndex={0}
+        data-tv-focus="1"
         aria-expanded={multi ? expanded : undefined}
         onClick={activate}
         onKeyDown={(e) => {
@@ -291,7 +292,7 @@ export function AggregatedCard({
         }}
       >
         {showImg ? (
-          <div className={cn('relative flex-shrink-0 w-[105px] sm:w-[120px] aspect-[2/3]', originalCover ? 'bg-black/45' : 'bg-chip')}>
+          <div className={cn('relative flex-shrink-0 w-[105px] h-[158px] sm:w-[120px] sm:h-[180px]', originalCover ? 'bg-black/45' : 'bg-chip')}>
             <SmartImage
               url={group.pic}
               mode={imageProxyMode}
@@ -308,7 +309,7 @@ export function AggregatedCard({
             )}
           </div>
         ) : (
-          <div className="relative flex-shrink-0 w-[105px] sm:w-[120px] aspect-[2/3] bg-chip flex items-center justify-center">
+          <div className="relative flex-shrink-0 w-[105px] h-[158px] sm:w-[120px] sm:h-[180px] bg-chip flex items-center justify-center">
             <svg className="w-8 h-8 text-faint" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M7 4v16m10-16v16M3 6a1 1 0 011-1h1a1 1 0 011 1v12a1 1 0 01-1 1H4a1 1 0 01-1-1V6zm4 0a1 1 0 011-1h1a1 1 0 011 1v12a1 1 0 01-1 1h-1a1 1 0 01-1-1V6zm8 0a1 1 0 011-1h1a1 1 0 011 1v12a1 1 0 01-1 1h-1a1 1 0 01-1-1V6zm4 0a1 1 0 011-1h1a1 1 0 011 1v12a1 1 0 01-1 1h-1a1 1 0 01-1-1V6z" />
             </svg>
@@ -354,7 +355,7 @@ export function AggregatedCard({
                     void handleFastPlay();
                   }}
                   title={`实测并打开最快可播源（当前优选：${sortedItems[0].sourceName}）`}
-                  className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-accent text-on-accent hover:bg-accent-hover disabled:opacity-75 transition-colors"
+                  className="tap whitespace-nowrap inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-accent text-on-accent hover:bg-accent-hover disabled:opacity-75 transition-colors"
                 >
                   {fastProbing ? '⚡ 测速中…' : '⚡ 最快播'}
                 </button>
@@ -373,7 +374,7 @@ export function AggregatedCard({
                 aria-label={isSaved ? '移出追剧收藏' : '加入追剧收藏'}
                 title={isSaved ? '已收藏，点击取消' : '加入追剧收藏'}
                 className={cn(
-                  'p-1 rounded-md transition-colors',
+                  'tap inline-flex items-center justify-center p-1 rounded-md transition-colors',
                   isSaved ? 'text-amber-400' : 'text-faint hover:text-amber-400'
                 )}
               >
@@ -415,18 +416,18 @@ export function AggregatedCard({
       {multi && expanded && (
         <div className="border-t border-line p-2.5 animate-fade-in">
           <div className="flex items-baseline justify-between gap-2 mb-1.5">
-            <p className="text-[10px] text-faint">
+            <p className="text-[11px] text-faint">
               选择来源
               {sharedRemarks ? ` · 均 ${sharedRemarks}` : ''}
             </p>
             {progress.total > 0 &&
               (progress.done < progress.total ? (
-                <p className="text-[10px] text-faint tabular-nums">
+                <p className="text-[11px] text-faint tabular-nums">
                   探测中 {progress.done}/{progress.total}
                 </p>
               ) : (
                 // 探完后「3/3」已经没有信息量，换成用户真正要的结论
-                <p className="text-[10px] text-accent tabular-nums">
+                <p className="text-[11px] text-accent tabular-nums">
                   {progress.best ? `最高 ${progress.best}` : '未能探到画质'}
                   {progress.failed > 0 ? ` · ${progress.failed} 源未探到` : ''}
                 </p>
@@ -483,7 +484,7 @@ export function AggregatedCard({
                   {ms != null && (
                     <span
                       className={cn(
-                        'shrink-0 px-1 py-0.5 rounded text-[10px] font-mono tabular-nums leading-none',
+                        'shrink-0 px-1 py-0.5 rounded text-[11px] font-mono tabular-nums leading-none',
                         speedColor
                       )}
                       title={`最近搜索响应耗时 ${ms}ms`}
@@ -499,7 +500,7 @@ export function AggregatedCard({
                     className="min-w-[3.25rem] justify-center tabular-nums"
                   />
                   {failedStream && (
-                    <span className="shrink-0 text-[10px] text-danger bg-danger/10 px-1.5 py-0.5 rounded">
+                    <span className="shrink-0 text-[11px] text-danger bg-danger/10 px-1.5 py-0.5 rounded">
                       流异常
                     </span>
                   )}
@@ -549,7 +550,7 @@ export function VideoCard({ item, onClick }: { item: SearchResultItem; onClick: 
     >
       <div className="flex h-full">
         {showImg ? (
-          <div className={cn('relative flex-shrink-0 w-[105px] sm:w-[120px] aspect-[2/3]', originalCover ? 'bg-black/45' : 'bg-chip')}>
+          <div className={cn('relative flex-shrink-0 w-[105px] h-[158px] sm:w-[120px] sm:h-[180px]', originalCover ? 'bg-black/45' : 'bg-chip')}>
             <SmartImage
               url={item.pic}
               mode={imageProxyMode}
@@ -561,7 +562,7 @@ export function VideoCard({ item, onClick }: { item: SearchResultItem; onClick: 
             <div className="absolute inset-0 bg-gradient-to-r from-black/30 to-transparent" />
           </div>
         ) : (
-          <div className="flex-shrink-0 w-[105px] sm:w-[120px] aspect-[2/3] bg-chip flex items-center justify-center">
+          <div className="flex-shrink-0 w-[105px] h-[158px] sm:w-[120px] sm:h-[180px] bg-chip flex items-center justify-center">
             <svg className="w-8 h-8 text-faint" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M7 4v16m10-16v16M3 6a1 1 0 011-1h1a1 1 0 011 1v12a1 1 0 01-1 1H4a1 1 0 01-1-1V6zm4 0a1 1 0 011-1h1a1 1 0 011 1v12a1 1 0 01-1 1h-1a1 1 0 01-1-1V6zm8 0a1 1 0 011-1h1a1 1 0 011 1v12a1 1 0 01-1 1h-1a1 1 0 01-1-1V6zm4 0a1 1 0 011-1h1a1 1 0 011 1v12a1 1 0 01-1 1h-1a1 1 0 01-1-1V6z" />
             </svg>
@@ -638,7 +639,7 @@ export function DoubanCard({ item, onClick }: { item: { title: string; cover: st
           aria-label={isSaved ? '移出追剧收藏' : '加入追剧收藏'}
           title={isSaved ? '已收藏，点击取消' : '加入追剧收藏'}
           className={cn(
-            'absolute top-1.5 left-1.5 p-1.5 sm:p-1 rounded-lg bg-black/55 backdrop-blur-sm transition-[opacity,color]',
+            'tap inline-flex items-center justify-center absolute top-1.5 left-1.5 p-1.5 sm:p-1 rounded-lg bg-black/55 backdrop-blur-sm transition-[opacity,color]',
             isSaved
               ? 'text-amber-400 opacity-100'
               : 'text-white/85 touch-reveal hover:text-amber-300'

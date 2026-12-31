@@ -45,10 +45,18 @@ public final class MusicApiHandler {
 
     static {
         CHART_PLAYLISTS.put("hot", "3778678");
-        CHART_PLAYLISTS.put("douyin", "2250011882");
+        CHART_PLAYLISTS.put("soar", "19723756");
         CHART_PLAYLISTS.put("new", "3779629");
-        CHART_PLAYLISTS.put("classic", "19723756");
+        CHART_PLAYLISTS.put("douyin", "2250011882");
+        CHART_PLAYLISTS.put("rap", "991319590");
+        CHART_PLAYLISTS.put("elec", "1978921795");
+        CHART_PLAYLISTS.put("dj", "1978921795");
+        CHART_PLAYLISTS.put("guofeng", "5059642708");
+        CHART_PLAYLISTS.put("classic", "3778678");
+        CHART_PLAYLISTS.put("cantonese", "71385702");
         CHART_PLAYLISTS.put("west", "2809513713");
+        CHART_PLAYLISTS.put("jp", "5059644681");
+        CHART_PLAYLISTS.put("kr", "745956260");
         CHART_PLAYLISTS.put("jpkr", "5059644681");
 
         AREA_PLAYLISTS.put("内地", "3778678");
@@ -387,12 +395,77 @@ public final class MusicApiHandler {
         return fallback;
     }
 
+    private static JSONArray fetchKugouRank(String rankId) {
+        JSONArray out = new JSONArray();
+        try {
+            // 与 PC 端完全一致：mobilecdn.kugou.com 仅 HTTP 证书有效（HTTPS 会触发 TLS 握手失败导致误回退旧网易云榜）
+            String api = "http://mobilecdn.kugou.com/api/v3/rank/song?rankid="
+                    + rankId + "&page=1&pagesize=50&plat=0&version=9108";
+            String txt = HttpClientHelper.fetchText(
+                    api,
+                    HttpClientHelper.headersOf(
+                            "User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"),
+                    7500);
+            JSONObject data = new JSONObject(txt).optJSONObject("data");
+            JSONArray info = data != null ? data.optJSONArray("info") : null;
+            if (info == null) return out;
+            int cap = Math.min(50, info.length());
+            for (int i = 0; i < cap; i++) {
+                JSONObject s = info.optJSONObject(i);
+                if (s == null) continue;
+                String filename = s.optString("filename", "").trim();
+                String songname = s.optString("songname", "").trim();
+                String hash = s.optString("hash", "").trim();
+                if (filename.isEmpty() && songname.isEmpty()) continue;
+                String raw = !filename.isEmpty() ? filename : songname;
+                String artist = "未知歌手";
+                String name = raw;
+                int sep = raw.indexOf(" - ");
+                if (sep > 0) {
+                    artist = raw.substring(0, sep).trim();
+                    name = !songname.isEmpty() ? songname : raw.substring(sep + 3).trim();
+                } else if (!songname.isEmpty()) {
+                    name = songname;
+                }
+                String cover = s.optString("album_sizable_cover", "");
+                if (cover.isEmpty()) {
+                    JSONObject tp = s.optJSONObject("trans_param");
+                    if (tp != null) cover = tp.optString("union_cover", "");
+                }
+                if (!cover.isEmpty()) {
+                    cover = upgradeHttps(cover.replace("{size}", "400"));
+                }
+                JSONObject t = new JSONObject();
+                t.put("id", !hash.isEmpty() ? hash : ("kugou_dy_" + rankId + "_" + i));
+                t.put("name", name);
+                t.put("artist", artist);
+                t.put("album", s.optString("remark", "酷狗抖音热歌榜").trim());
+                t.put("source", "kugou");
+                if (!cover.isEmpty()) t.put("coverUrl", cover);
+                out.put(t);
+            }
+        } catch (Exception ignored) {}
+        return out;
+    }
+
     public static String handleChart(Map<String, String> params) throws Exception {
         String type = params.containsKey("type") ? params.get("type").trim() : "hot";
         String genre = params.containsKey("genre") ? params.get("genre").trim() : "";
         boolean hasLx = "1".equals(params.get("hasLx"));
         if ("radio".equals(type)) {
             return new JSONObject().put("list", curatedRadioArray()).toString();
+        }
+        if ("douyin".equals(type)) {
+            String cacheKey = "mc:douyin:kg24971";
+            String cached = JSON_CACHE.get(cacheKey);
+            if (cached != null) return cached;
+            JSONArray list = fetchKugouRank("24971");
+            if (list.length() == 0) list = fetchKugouRank("52144");
+            if (list.length() > 0) {
+                String json = new JSONObject().put("list", list).toString();
+                JSON_CACHE.put(cacheKey, json, 900_000L);
+                return json;
+            }
         }
         if ("bilibili".equals(type)) {
             String cacheKey = "mc:bilibili";

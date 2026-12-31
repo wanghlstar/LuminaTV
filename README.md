@@ -85,7 +85,7 @@
 
 > [!NOTE]
 > **免登录与局域网共享**
-> - **打开即看**：观影无需登录。仅进入右上角 ⚙️「设置」时需要验证密码，默认密码为 `123456`（可在「设置 → 安全与密码」中随时修改）。
+> - **打开即看**：观影无需登录。仅进入右上角 ⚙️「设置」时需要验证密码，安装包首次启动时会为每台机器随机生成初始密码，在运行本程序的电脑上打开「设置」即可看到（可在「设置 → 安全与密码」中随时修改）。
 > - **局域网跨端共享**：默认监听 `2026` 端口。同一 Wi-Fi 下，手机、iPad 或电视浏览器打开 `http://<电脑局域网IP>:2026` 即可同步观看（iPhone / iPad 用 Safari 可「添加到主屏幕」）。
 
 > [!TIP]
@@ -95,7 +95,20 @@
 > xattr -cr /Applications/LuminaTV.app && open /Applications/LuminaTV.app
 > ```
 
-### 2. 源码运行
+### 2. Docker 部署（NAS / Linux 服务器）
+
+提供 `linux/amd64` 与 `linux/arm64` 多架构镜像（内置源库与 `ffmpeg`）：
+
+```bash
+docker run -d --name luminatv \
+  -p 2026:8080 \
+  -e PASSWORD=你的管理密码 \
+  -e AUTH_MODE=settings \
+  --restart unless-stopped \
+  ghcr.io/bytesmiracle/luminatv:latest
+```
+
+### 3. 源码运行
 
 ```bash
 git clone https://github.com/bytesmiracle/LuminaTV.git
@@ -122,7 +135,7 @@ npm install && npm run build && npm start
 
 ## 🙏 致谢与协议
 
-- **致谢**：本项目基于开源项目 [**LibreTV (LibreSpark/LibreTV)**](https://github.com/LibreSpark/LibreTV) 扩展而来，感谢原作者及所有为本项目提交 PR、反馈问题的社区朋友。
+- **致谢**：特别感谢开源项目 [**LibreTV (LibreSpark/LibreTV)**](https://github.com/LibreSpark/LibreTV) 提供的优秀基础与启发；同时感谢 Next.js、ArtPlayer、hls.js、mpegts.js、yt-dlp、FFmpeg 等开源项目，以及所有提交代码、反馈问题和分享源站的社区朋友。
 - **开源协议**：遵循 [**AGPL-3.0**](LICENSE) 协议开源。
 - **免责声明**：本项目仅提供播放器与公开接口聚合功能，不存储、不分发任何音视频内容，请遵守当地法律法规，仅限个人学习与交流使用。
 

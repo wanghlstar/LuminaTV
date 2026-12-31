@@ -35,9 +35,11 @@ export function resolveTvMode(
 ): boolean {
   if (queryOverride === '1' || queryOverride === 'true') return true;
   if (queryOverride === '0' || queryOverride === 'false') return false;
+  // 原生 Android TV 设备无触屏/鼠标，强制保持 TV 遥控模式，防止旧缓存 tvMode='off' 把用户锁死在不可操作状态
+  if (nativeTv) return true;
   if (setting === 'on') return true;
   if (setting === 'off') return false;
-  return Boolean(nativeTv);
+  return false;
 }
 
 const TV_SESSION_KEY = 'lumina-tv-session';
@@ -131,26 +133,54 @@ const FOCUSABLE_SELECTOR =
 export function collectVisibleFocusables(root: ParentNode = document): FocusCandidate<HTMLElement>[] {
   const nodes = Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
   const out: FocusCandidate<HTMLElement>[] = [];
+  const vh = typeof window !== 'undefined' ? window.innerHeight || 1080 : 1080;
   for (const el of nodes) {
     if (el.getAttribute('aria-hidden') === 'true') continue;
-    if (el.closest('[aria-hidden="true"]')) continue;
-    const style = window.getComputedStyle(el);
-    if (style.display === 'none' || style.visibility === 'hidden' || style.pointerEvents === 'none') continue;
+    // 用 offsetParent 快速跳过 display:none 节点（比对每个元素调用 getComputedStyle 快 10 倍，不触发强制样式重算）
+    if (el.offsetParent === null && !el.closest('[data-tv-rail="1"], [role="dialog"]')) continue;
     const rect = el.getBoundingClientRect();
     if (rect.width < 8 || rect.height < 8) continue;
+    // 跳过远在可视区外的元素，避免电视上按方向键误跳到屏幕外很远的位置
+    if (rect.bottom < -360 || rect.top > vh + 360) continue;
     out.push({ el, rect });
   }
   return out;
 }
 
+let currentTvFocusedEl: HTMLElement | null = null;
+
+export function getCurrentTvFocused(): HTMLElement | null {
+  if (currentTvFocusedEl && document.contains(currentTvFocusedEl)) {
+    return currentTvFocusedEl;
+  }
+  const marked = typeof document !== 'undefined' ? document.querySelector<HTMLElement>('[data-tv-focused="1"]') : null;
+  if (marked) {
+    currentTvFocusedEl = marked;
+    return marked;
+  }
+  return null;
+}
+
 export function focusElementForTv(el: HTMLElement | null): boolean {
   if (!el) return false;
+  if (currentTvFocusedEl && currentTvFocusedEl !== el) {
+    currentTvFocusedEl.removeAttribute('data-tv-focused');
+  }
+  if (typeof document !== 'undefined') {
+    const stale = document.querySelectorAll<HTMLElement>('[data-tv-focused="1"]');
+    for (const node of stale) {
+      if (node !== el) node.removeAttribute('data-tv-focused');
+    }
+  }
+  el.setAttribute('data-tv-focused', '1');
+  currentTvFocusedEl = el;
   if (!el.hasAttribute('tabindex') && el.tabIndex < 0) {
     el.setAttribute('tabindex', '0');
   }
   el.focus({ preventScroll: true });
   try {
-    el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
+    // 电视遥控器移动用 instant/auto 立即滚入可视区，比 smooth 动画快得多且不卡顿
+    el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'auto' });
   } catch {
     el.scrollIntoView();
   }

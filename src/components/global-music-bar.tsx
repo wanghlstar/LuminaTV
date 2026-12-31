@@ -19,6 +19,7 @@ import {
 } from '@/lib/desktop-window';
 import { useToast } from './toast';
 import { Icon } from './icon';
+import { MusicSpectrum, useAudioSpectrumPublisher, useSpectrumStyle } from './music-spectrum';
 import { cn, formatTime } from '@/lib/utils';
 
 /**
@@ -68,6 +69,18 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
   const dragRef = useRef<{ offsetX: number; offsetY: number; width: number; height: number } | null>(null);
   const hasCustomPosRef = useRef(false);
   const autoSkipCountRef = useRef(0);
+  const prefetchedMapRef = useRef<
+    Map<
+      string,
+      {
+        url: string;
+        br?: string;
+        coverUrl?: string;
+        lyrics: Array<{ time: number; text: string }>;
+        ts: number;
+      }
+    >
+  >(new Map());
   const pendingSeekRef = useRef<number | null>(null);
   const lastBroadcastTrackKeyRef = useRef('');
   const [delegatedToPopup, setDelegatedToPopup] = useState(false);
@@ -81,6 +94,10 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
   });
   const [seekingTime, setSeekingTime] = useState<number | null>(null);
   const [audioBuffering, setAudioBuffering] = useState(false);
+  const { style: spectrumStyle, label: spectrumLabel, cycleStyle: cycleSpectrumStyle } = useSpectrumStyle();
+
+  // 实时从 <audio> 采样 FFT 音频频谱，并节流广播给主窗口音乐大厅的当前播放行
+  useAudioSpectrumPublisher(audioRef, Boolean(playing && currentTrack && (standalone || !delegatedToPopup)));
 
   const updateLyricsPlacement = useCallback(() => {
     const rect = boxRef.current?.getBoundingClientRect();
@@ -220,12 +237,22 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
         track?: typeof currentTrack;
         queue?: typeof queue;
         currentIndex?: number;
+        time?: number;
       };
       if (msg?.type === 'ping') {
         ch.postMessage({ type: 'popup-alive' });
       } else if (msg?.type === 'play-track' && msg.track) {
         pendingSeekRef.current = null;
         useMusicStore.getState().playTrack(msg.track, msg.queue, msg.currentIndex);
+      } else if (msg?.type === 'seek' && typeof msg.time === 'number' && Number.isFinite(msg.time)) {
+        const el = audioRef.current;
+        if (el && Number.isFinite(el.duration) && el.duration > 0) {
+          const target = Math.max(0, Math.min(el.duration, msg.time));
+          try {
+            el.currentTime = target;
+            setTime(target, el.duration);
+          } catch { /* ignore */ }
+        }
       }
     };
     const notifyClose = () => {
@@ -240,6 +267,40 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
       ch.close();
     };
   }, [standalone]);
+
+  // 独立音乐窗口切歌 / 解析封面歌词 / 切换播放态后，反向同步给主窗口（高亮行、侧栏封面与同步歌词实时跟随）
+  useEffect(() => {
+    if (!standalone || !currentTrack) return;
+    if (typeof BroadcastChannel === 'undefined') return;
+    const ch = new BroadcastChannel(MUSIC_SYNC_CHANNEL);
+    ch.postMessage({
+      type: 'sync-current',
+      track: currentTrack,
+      currentIndex,
+      resolvedCover,
+      lyrics,
+      playing,
+    });
+    ch.close();
+  }, [standalone, currentTrack, currentIndex, resolvedCover, lyrics, playing]);
+
+  // 独立音乐窗口播放进度节流回传主窗口（供侧栏同步滚动歌词与进度条使用）
+  const lastTimeSyncRef = useRef(0);
+  useEffect(() => {
+    if (!standalone || !currentTrack) return;
+    const now = Date.now();
+    if (now - lastTimeSyncRef.current < 350 && playing) return;
+    lastTimeSyncRef.current = now;
+    if (typeof BroadcastChannel === 'undefined') return;
+    const ch = new BroadcastChannel(MUSIC_SYNC_CHANNEL);
+    ch.postMessage({
+      type: 'sync-time',
+      currentTime,
+      duration,
+      playing,
+    });
+    ch.close();
+  }, [standalone, currentTrack, currentTime, duration, playing]);
 
   // 独立音乐窗口仅在简洁/完整/歌词展开变化时调整窗口大小，切换置顶不触发位移或重设尺寸
   useEffect(() => {
@@ -270,7 +331,16 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
     if (typeof BroadcastChannel !== 'undefined') {
       ch = new BroadcastChannel(MUSIC_SYNC_CHANNEL);
       ch.onmessage = (e: MessageEvent) => {
-        const msg = e.data as { type?: string };
+        const msg = e.data as {
+          type?: string;
+          track?: typeof currentTrack;
+          currentIndex?: number;
+          resolvedCover?: string | null;
+          lyrics?: typeof lyrics;
+          playing?: boolean;
+          currentTime?: number;
+          duration?: number;
+        };
         if (msg?.type === 'popup-alive') {
           setDelegatedToPopup(true);
           if (audioRef.current) audioRef.current.pause();
@@ -278,6 +348,25 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
           setDelegatedToPopup(false);
           // 独立音乐窗已关闭：同步停止主界面残留播放态，防止 auto-popout 立刻把窗口重新弹回来
           useMusicStore.getState().stopAndClose();
+        } else if (msg?.type === 'sync-current' && msg.track) {
+          // 独立窗口切歌回传主窗口：同步高亮行、侧栏封面、歌词与播放状态，同时标记已同步避免回环广播
+          const syncKey = `${msg.track.source}:${msg.track.id}:${msg.currentIndex ?? -1}`;
+          lastBroadcastTrackKeyRef.current = syncKey;
+          const prev = useMusicStore.getState();
+          const sameTrack = prev.currentTrack?.id === msg.track.id && prev.currentTrack?.source === msg.track.source;
+          useMusicStore.setState({
+            currentTrack: msg.track,
+            currentIndex: typeof msg.currentIndex === 'number' ? msg.currentIndex : prev.currentIndex,
+            resolvedCover: msg.resolvedCover ?? (sameTrack ? prev.resolvedCover : undefined),
+            lyrics: Array.isArray(msg.lyrics) ? msg.lyrics : sameTrack ? prev.lyrics : [],
+            playing: typeof msg.playing === 'boolean' ? msg.playing : true,
+          });
+        } else if (msg?.type === 'sync-time') {
+          useMusicStore.setState({
+            currentTime: typeof msg.currentTime === 'number' ? msg.currentTime : useMusicStore.getState().currentTime,
+            duration: typeof msg.duration === 'number' ? msg.duration : useMusicStore.getState().duration,
+            ...(typeof msg.playing === 'boolean' ? { playing: msg.playing } : {}),
+          });
         }
       };
       ch.postMessage({ type: 'ping' });
@@ -288,9 +377,22 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
         popOutMusicWindow();
       }
     };
+    const onLocalSeek = (ev: Event) => {
+      const target = (ev as CustomEvent<{ time?: number }>).detail?.time;
+      const el = audioRef.current;
+      if (typeof target === 'number' && Number.isFinite(target) && el && Number.isFinite(el.duration) && el.duration > 0) {
+        const clamped = Math.max(0, Math.min(el.duration, target));
+        try {
+          el.currentTime = clamped;
+          setTime(clamped, el.duration);
+        } catch { /* ignore */ }
+      }
+    };
     window.addEventListener('lumina:main-hiding', onMainHiding);
+    window.addEventListener('lumina:music-seek', onLocalSeek);
     return () => {
       window.removeEventListener('lumina:main-hiding', onMainHiding);
+      window.removeEventListener('lumina:music-seek', onLocalSeek);
       ch?.close();
     };
   }, [standalone, popOutMusicWindow]);
@@ -315,7 +417,7 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
   // 主界面点选新曲目时，若独立音乐窗口已弹出，直接推送切歌指令给独立窗口（避免主窗口重复发声）
   useEffect(() => {
     if (standalone || !delegatedToPopup || !currentTrack) return;
-    const key = `${currentTrack.source}:${currentTrack.id}`;
+    const key = `${currentTrack.source}:${currentTrack.id}:${currentIndex}`;
     if (lastBroadcastTrackKeyRef.current === key) return;
     lastBroadcastTrackKeyRef.current = key;
     if (audioRef.current) audioRef.current.pause();
@@ -365,9 +467,14 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
       return;
     }
     if (currentTrack.directUrl) {
-      const proxied = `/api/music/url?stream=1&playUrl=${encodeURIComponent(currentTrack.directUrl)}`;
+      const proxied = `/api/music/url?stream=1&allowShort=1&playUrl=${encodeURIComponent(currentTrack.directUrl)}`;
       setAudioBuffering(true);
-      setResolved({ url: proxied, cover: currentTrack.coverUrl, br: 'LIVE', lyrics: [] });
+      setResolved({
+        url: proxied,
+        cover: currentTrack.coverUrl,
+        br: currentTrack.isRadio ? 'LIVE' : 'MP3',
+        lyrics: [],
+      });
       return;
     }
     // Audius 开放曲库直接组装流代理 URL，省去冗余 HEAD 预检与歌词查询，缩短冷启动耗时
@@ -376,6 +483,20 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
       setAudioBuffering(true);
       autoSkipCountRef.current = 0;
       setResolved({ url: streamUrl, cover: currentTrack.coverUrl, br: 'Audius MP3', lyrics: [] });
+      return;
+    }
+
+    const prefetchKey = `${currentTrack.source}:${currentTrack.id}:${quality}`;
+    const cachedNext = prefetchedMapRef.current.get(prefetchKey);
+    if (cachedNext && Date.now() - cachedNext.ts < 8 * 60 * 1000) {
+      autoSkipCountRef.current = 0;
+      setAudioBuffering(true);
+      setResolved({
+        url: cachedNext.url,
+        cover: cachedNext.coverUrl,
+        br: cachedNext.br,
+        lyrics: cachedNext.lyrics,
+      });
       return;
     }
 
@@ -502,6 +623,62 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
     delegatedToPopup,
   ]);
 
+  // 当前曲目就绪播放 1.5 秒后，后台静默预解析队列中的下一首（切歌 0ms 秒开 + 歌词同步到位）
+  useEffect(() => {
+    if (!currentTrack || !resolvedUrl || (!standalone && delegatedToPopup)) return;
+    if (playMode === 'single' || queue.length <= 1) return;
+    const nextIdx = currentIndex >= 0 ? (currentIndex + 1) % queue.length : 0;
+    const nextTrack = queue[nextIdx];
+    if (!nextTrack || nextTrack.directUrl || nextTrack.isRadio || nextTrack.source === 'audius') return;
+    const nextKey = `${nextTrack.source}:${nextTrack.id}:${quality}`;
+    const existing = prefetchedMapRef.current.get(nextKey);
+    if (existing && Date.now() - existing.ts < 8 * 60 * 1000) return;
+
+    const ctrl = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const sp = new URLSearchParams({
+          id: nextTrack.id,
+          source: nextTrack.source,
+          br: quality,
+          title: nextTrack.name,
+          artist: nextTrack.artist,
+        });
+        if (nextTrack.playUrl) sp.set('playUrl', nextTrack.playUrl);
+        if (nextTrack.lrcUrl) sp.set('lrcUrl', nextTrack.lrcUrl);
+        if (customMusicApi) sp.set('api', customMusicApi);
+        const res = await fetch(`/api/music/url?${sp.toString()}`, { signal: ctrl.signal });
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          url?: string;
+          br?: string;
+          coverUrl?: string;
+          lyrics?: Array<{ time: number; text: string }>;
+        };
+        if (data?.url) {
+          if (prefetchedMapRef.current.size >= 12) {
+            const firstKey = prefetchedMapRef.current.keys().next().value;
+            if (firstKey) prefetchedMapRef.current.delete(firstKey);
+          }
+          prefetchedMapRef.current.set(nextKey, {
+            url: data.url,
+            br: data.br,
+            coverUrl: data.coverUrl,
+            lyrics: data.lyrics ?? [],
+            ts: Date.now(),
+          });
+        }
+      } catch {
+        // 静默忽略预热失败
+      }
+    }, 1500);
+
+    return () => {
+      window.clearTimeout(timer);
+      ctrl.abort();
+    };
+  }, [currentTrack, resolvedUrl, standalone, delegatedToPopup, playMode, queue, currentIndex, quality, customMusicApi]);
+
   // 同步 audio 播放/暂停与音量
   useEffect(() => {
     const audio = audioRef.current;
@@ -561,6 +738,8 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
       id: currentTrack.id,
       source: currentTrack.source,
       br: quality,
+      title: currentTrack.name,
+      artist: currentTrack.artist,
       download: '1',
       filename: `${currentTrack.name} - ${currentTrack.artist}`,
     });
@@ -764,7 +943,10 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
             standalone ? 'h-full rounded-none border-0 flex items-center' : 'rounded-full shadow-[0_14px_36px_-10px_rgba(0,0,0,0.75)]'
           )}
         >
-          <div className="w-full px-2.5 py-2 flex items-center gap-2 min-w-0">
+          <div className="absolute inset-x-0 bottom-0 h-8 pointer-events-none overflow-hidden opacity-30 dark:opacity-35">
+            <MusicSpectrum playing={playing} bars={32} />
+          </div>
+          <div className="relative z-10 w-full px-2.5 py-2 flex items-center gap-2 min-w-0">
             <button
               type="button"
               onClick={() => setCompactMode(false)}
@@ -788,7 +970,7 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
               <span className="text-xs font-semibold text-content truncate max-w-[45%] shrink-0">
                 {currentTrack.name}
               </span>
-              <span className="text-[11px] text-accent/85 truncate min-w-0">
+              <span className="text-xs text-accent/85 truncate min-w-0">
                 {activeLyricText || currentTrack.artist}
               </span>
             </div>
@@ -797,7 +979,7 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
               <button
                 type="button"
                 onClick={playPrev}
-                className="p-1 rounded-md text-muted hover:text-content hover:bg-hover text-[11px]"
+                className="p-1 rounded-md text-muted hover:text-content hover:bg-hover text-xs"
                 title="上一首"
                 aria-label="上一首"
               >
@@ -806,7 +988,7 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
               <button
                 type="button"
                 onClick={() => setPlaying(!playing)}
-                className="w-6 h-6 rounded-full bg-accent text-on-accent flex items-center justify-center text-[10px] font-bold hover:opacity-90"
+                className="w-6 h-6 rounded-full bg-accent text-on-accent flex items-center justify-center text-[11px] font-bold hover:opacity-90"
                 title={playing ? '暂停' : '播放'}
                 aria-label={playing ? '暂停' : '播放'}
               >
@@ -821,7 +1003,7 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
               <button
                 type="button"
                 onClick={playNext}
-                className="p-1 rounded-md text-muted hover:text-content hover:bg-hover text-[11px]"
+                className="p-1 rounded-md text-muted hover:text-content hover:bg-hover text-xs"
                 title="下一首"
                 aria-label="下一首"
               >
@@ -830,7 +1012,7 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
               <button
                 type="button"
                 onClick={() => setCompactMode(false)}
-                className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-chip text-muted hover:text-accent hover:bg-hover"
+                className="px-1.5 py-0.5 rounded text-[11px] font-medium bg-chip text-muted hover:text-accent hover:bg-hover"
                 title="恢复完整音乐播放器"
               >
                 展开
@@ -840,7 +1022,7 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
                   type="button"
                   onClick={togglePinned}
                   className={cn(
-                    'px-1.5 py-0.5 rounded text-[10px] font-medium transition-colors',
+                    'px-1.5 py-0.5 rounded text-[11px] font-medium transition-colors',
                     pinned ? 'bg-accent/20 text-accent' : 'bg-chip text-muted hover:text-content hover:bg-hover'
                   )}
                   title={pinned ? '取消窗口置顶' : '窗口置顶'}
@@ -851,7 +1033,7 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
                 <button
                   type="button"
                   onClick={popOutMusicWindow}
-                  className="px-1.5 py-0.5 rounded text-[10px] text-muted hover:text-accent hover:bg-hover"
+                  className="px-1.5 py-0.5 rounded text-[11px] text-muted hover:text-accent hover:bg-hover"
                   title="弹出独立无头窗口（关闭主界面不中断播放）"
                 >
                   独立
@@ -869,15 +1051,48 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
             </div>
           </div>
           {!isRadio && (
-            <div className="absolute bottom-0 left-0 right-0 h-[2px] bg-chip/60 pointer-events-none">
-              <div className="h-full bg-accent transition-[width] duration-150" style={{ width: `${progressPct}%` }} />
+            <div
+              onPointerDown={(e) => e.stopPropagation()}
+              className="absolute bottom-0 left-0 right-0 z-20 h-3 flex items-end group cursor-pointer"
+              title="点击或拖动调整播放进度"
+            >
+              <div className="w-full h-[3px] group-hover:h-[5px] bg-chip/70 transition-[height] duration-150 overflow-hidden pointer-events-none">
+                <div className="h-full bg-accent transition-[width] duration-75" style={{ width: `${progressPct}%` }} />
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={duration > 0 ? duration : 100}
+                step={0.5}
+                value={duration > 0 ? Math.min(duration, effectiveTime) : 0}
+                disabled={duration <= 0}
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  setSeekingTime(val);
+                  if (audioRef.current && duration > 0) {
+                    audioRef.current.currentTime = val;
+                    setTime(val, duration);
+                  }
+                }}
+                onPointerUp={() => setSeekingTime(null)}
+                onKeyUp={() => setSeekingTime(null)}
+                onBlur={() => setSeekingTime(null)}
+                aria-label="歌曲播放进度"
+                className="absolute inset-0 w-full h-full opacity-0 cursor-pointer disabled:cursor-default"
+              />
+              {duration > 0 && (
+                <div
+                  className="pointer-events-none absolute bottom-0 w-2.5 h-2.5 rounded-full bg-white border-2 border-accent shadow -translate-x-1/2 opacity-0 group-hover:opacity-100 transition-opacity"
+                  style={{ left: `${progressPct}%` }}
+                />
+              )}
             </div>
           )}
         </div>
       ) : (
         <div
           className={cn(
-            'border border-line/80 bg-surface-raised/95 backdrop-blur-md overflow-hidden',
+            'relative border border-line/80 bg-surface-raised/95 backdrop-blur-md overflow-hidden',
             standalone
               ? lyricsOpen
                 ? 'rounded-none border-0 shrink-0'
@@ -885,6 +1100,9 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
               : 'rounded-2xl shadow-[0_18px_45px_-12px_rgba(0,0,0,0.75)]'
           )}
         >
+          <div className="absolute inset-x-0 bottom-0 h-12 pointer-events-none overflow-hidden opacity-30 dark:opacity-35">
+            <MusicSpectrum playing={playing} bars={44} />
+          </div>
           <div
             onPointerDown={startDrag}
             onDoubleClick={(e) => {
@@ -892,7 +1110,7 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
               setCompactMode(true);
             }}
             title="按住空白处可拖动，双击或点「精简」缩成单行小条"
-            className="px-3.5 pt-2.5 pb-1.5 flex items-center gap-2.5 cursor-grab active:cursor-grabbing select-none touch-none"
+            className="relative z-10 px-3.5 pt-2.5 pb-1.5 flex items-center gap-2.5 cursor-grab active:cursor-grabbing select-none touch-none"
           >
             {/* 封面 */}
             {standalone ? (
@@ -938,8 +1156,8 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5 min-w-0">
               <span className="text-xs font-semibold text-content truncate">{currentTrack.name}</span>
-              <span className="text-[11px] text-faint truncate">· {currentTrack.artist}</span>
-              <span className="shrink-0 text-[10px] px-1 py-0.5 rounded bg-chip text-faint">
+              <span className="text-xs text-faint truncate">· {currentTrack.artist}</span>
+              <span className="shrink-0 text-[11px] px-1 py-0.5 rounded bg-chip text-faint">
                 {resolvedBr ? (resolvedBr === '999' || resolvedBr === '740' ? 'FLAC' : resolvedBr) : MUSIC_PLATFORM_LABELS[currentTrack.source]}
               </span>
             </div>
@@ -947,7 +1165,7 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
               type="button"
               onClick={() => setLyricsOpen(!lyricsOpen)}
               title="点击展开/收起完整同步歌词"
-              className="mt-0.5 block w-full text-left text-[11px] truncate text-accent/90 hover:text-accent transition-colors"
+              className="mt-0.5 block w-full text-left text-xs truncate text-accent/90 hover:text-accent transition-colors"
             >
               {loading
                 ? '♪ 正在加载音源与歌词...'
@@ -1001,21 +1219,34 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
             <button
               type="button"
               onClick={cyclePlayMode}
-              className="hidden sm:inline-flex px-1.5 py-1 rounded text-[10px] text-muted hover:text-content hover:bg-hover"
-              title="切换循环模式"
+              className="inline-flex px-1.5 py-1 rounded text-xs text-muted hover:text-content hover:bg-hover shrink-0"
+              title="切换循环模式（顺序 / 单曲 / 随机）"
             >
-              {playMode === 'list' ? '列表' : playMode === 'single' ? '单曲' : '随机'}
+              {playMode === 'list' ? '顺序' : playMode === 'single' ? '单曲' : '随机'}
             </button>
             <button
               type="button"
               onClick={() => setLyricsOpen(!lyricsOpen)}
               className={cn(
-                'px-2 py-1 rounded-md text-[11px] font-medium transition-colors',
+                'px-2 py-1 rounded-md text-xs font-medium transition-colors',
                 lyricsOpen ? 'bg-accent text-on-accent shadow-sm' : 'bg-chip text-muted hover:text-content hover:bg-hover'
               )}
               title="展开/收起同步歌词"
             >
               歌词
+            </button>
+            <button
+              type="button"
+              onClick={cycleSpectrumStyle}
+              className={cn(
+                'px-1.5 py-1 rounded-md text-[11px] font-medium transition-colors',
+                spectrumStyle !== 'off'
+                  ? 'bg-accent/15 text-accent hover:bg-accent/25'
+                  : 'bg-chip text-muted hover:text-content hover:bg-hover'
+              )}
+              title={`切换音频动效（当前：${spectrumLabel}）`}
+            >
+              动效
             </button>
             {!isRadio && (
               <button
@@ -1042,7 +1273,7 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
             <button
               type="button"
               onClick={() => setCompactMode(true)}
-              className="px-1.5 py-1 rounded-md text-[10px] font-medium bg-chip text-muted hover:text-accent hover:bg-hover"
+              className="px-1.5 py-1 rounded-md text-[11px] font-medium bg-chip text-muted hover:text-accent hover:bg-hover"
               title="缩成单行简洁小条"
             >
               精简
@@ -1052,7 +1283,7 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
                 type="button"
                 onClick={togglePinned}
                 className={cn(
-                  'px-1.5 py-1 rounded-md text-[10px] font-medium transition-colors',
+                  'px-1.5 py-1 rounded-md text-[11px] font-medium transition-colors',
                   pinned ? 'bg-accent/20 text-accent' : 'bg-chip text-muted hover:text-content hover:bg-hover'
                 )}
                 title={pinned ? '取消窗口置顶' : '窗口置顶'}
@@ -1063,7 +1294,7 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
               <button
                 type="button"
                 onClick={popOutMusicWindow}
-                className="px-1.5 py-1 rounded-md text-[10px] font-medium bg-chip text-muted hover:text-accent hover:bg-hover"
+                className="px-1.5 py-1 rounded-md text-[11px] font-medium bg-chip text-muted hover:text-accent hover:bg-hover"
                 title="弹出独立无头窗口（关闭主界面不中断播放）"
               >
                 独立
@@ -1083,8 +1314,8 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
 
         {/* 清晰可见的可拖拽播放进度条与当前/总时长 */}
         {!isRadio && (
-          <div className="px-3.5 pb-2.5 flex items-center gap-2.5">
-            <span className="text-[11px] text-muted tabular-nums w-9 text-right shrink-0">
+          <div className="relative z-10 px-3.5 pb-2.5 flex items-center gap-2.5">
+            <span className="text-xs text-muted tabular-nums w-9 text-right shrink-0">
               {formatTime(effectiveTime)}
             </span>
             <div className="relative flex-1 h-4 flex items-center group">
@@ -1122,7 +1353,7 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
                 />
               )}
             </div>
-            <span className="text-[11px] text-faint tabular-nums w-9 shrink-0">
+            <span className="text-xs text-faint tabular-nums w-9 shrink-0">
               {formatTime(duration)}
             </span>
           </div>

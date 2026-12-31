@@ -2,15 +2,16 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Header } from '@/components/header';
-import { MV_RESTORE_EVENT } from '@/components/global-mini-player';
+import { MV_RESTORE_EVENT } from '@/lib/mini-player';
 import { EmptyState, LoadingState } from '@/components/states';
 import { useToast } from '@/components/toast';
 import { Icon } from '@/components/icon';
+import { MusicSpectrum, useSpectrumStyle } from '@/components/music-spectrum';
 import { useBodyScrollLock, useFocusTrap } from '@/components/use-focus-trap';
 import type { MusicAlbum, MusicMvDetail, MusicMvItem } from '@/lib/types';
 import { inspectLxScript, resolveTrackWithLxScript, testLxScript } from '@/lib/lx-runner';
 import { useMiniPlayerStore } from '@/lib/mini-player';
-import { isDesktopApp, isStandalonePopup, tryOpenDesktopVodWindow } from '@/lib/desktop-window';
+import { isDesktopApp, isStandalonePopup, MUSIC_SYNC_CHANNEL, tryOpenDesktopVodWindow } from '@/lib/desktop-window';
 import {
   buildMusicChartCacheKey,
   buildMusicMvCacheKey,
@@ -28,25 +29,59 @@ import {
 } from '@/lib/music-providers';
 import { useMusicStore, type MusicQuality } from '@/lib/music-store';
 import { DEFAULT_PODCAST_FEEDS, type PodcastFeedItem } from '@/lib/podcast';
+import {
+  BGM_CATEGORIES,
+  SFX_CATEGORIES,
+  type MaterialAudioItem,
+  type MaterialKind,
+} from '@/lib/royalty-free-audio';
 import { useTvMode } from '@/components/tv-shell';
 import { cn, formatTime } from '@/lib/utils';
 
 type ChartTab =
   | 'hot'
-  | 'douyin'
+  | 'soar'
   | 'new'
-  | 'classic'
+  | 'douyin'
+  | 'rap'
+  | 'electronic'
+  | 'dance'
+  | 'guofeng'
+  | 'chinese'
+  | 'cantonese'
   | 'west'
-  | 'jpkr'
-  | 'bilibili'
-  | 'audius'
+  | 'jp'
+  | 'kr'
   | 'artists'
   | 'mv'
   | 'podcast'
   | 'radio'
+  | 'materials'
   | 'favorites';
 
-const AUDIUS_GENRES = ['全部', 'Electronic', 'Lo-Fi', 'Hip-Hop/Rap', 'Pop', 'Rock', 'Ambient'] as const;
+/** 音乐榜单子分类（统一 3 字） */
+const RANK_SUB_TABS: ChartTab[] = ['hot', 'soar', 'new', 'douyin', 'rap', 'electronic', 'dance', 'guofeng'];
+
+/** 地区语种子分类（统一 4 字） */
+const REGION_SUB_TABS: ChartTab[] = ['chinese', 'cantonese', 'west', 'jp', 'kr'];
+
+type SidebarGroupId = 'ranks' | 'regions' | 'artists' | 'mv' | 'podcast' | 'radio' | 'materials';
+
+const IS_ANDROID_EXPORT = process.env.NEXT_PUBLIC_ANDROID_EXPORT === '1';
+
+/** 左侧「发现音乐」一级菜单（统一 4 字对齐；安卓离线模式隐藏未实现的播客与商用素材接口入口） */
+const SIDEBAR_DISCOVER_ITEMS: Array<{ id: SidebarGroupId; label: string; defaultTab: ChartTab }> = [
+  { id: 'ranks', label: '音乐榜单', defaultTab: 'hot' },
+  { id: 'regions', label: '地区语种', defaultTab: 'chinese' },
+  { id: 'artists', label: '歌手专辑', defaultTab: 'artists' },
+  { id: 'mv', label: '音乐视频', defaultTab: 'mv' },
+  ...(IS_ANDROID_EXPORT ? [] : [{ id: 'podcast' as const, label: '中文播客', defaultTab: 'podcast' as const }]),
+  { id: 'radio', label: '在线电台', defaultTab: 'radio' },
+  ...(IS_ANDROID_EXPORT ? [] : [{ id: 'materials' as const, label: '音效素材', defaultTab: 'materials' as const }]),
+];
+
+const isRankTab = (tab: ChartTab) => RANK_SUB_TABS.includes(tab);
+const isRegionTab = (tab: ChartTab) => REGION_SUB_TABS.includes(tab);
 
 const MV_AREAS = ['全部', '内地', '港台', '欧美', '日本', '韩国'] as const;
 type MvBrowseMode = 'all' | 'toplist' | 'first' | 'live' | 'exclusive';
@@ -92,34 +127,25 @@ const FEATURED_ARTISTS = [
 
 const CHART_META: Record<ChartTab, { label: string; desc: string; gradient: string }> = {
   hot: { label: '热歌榜', desc: '全网热门金曲实时更新 · 点击即播', gradient: 'from-amber-500/25 via-orange-500/10 to-transparent' },
-  douyin: { label: '抖音热歌', desc: '抖音爆款神曲与热门翻唱实时同步 · 自动过滤 30 秒试听', gradient: 'from-pink-500/25 via-rose-500/10 to-transparent' },
+  soar: { label: '飙升榜', desc: '近期播放热度飙升最快单曲', gradient: 'from-indigo-500/25 via-violet-500/10 to-transparent' },
   new: { label: '新歌榜', desc: '每日最新发布热门单曲抢先听', gradient: 'from-rose-500/25 via-pink-500/10 to-transparent' },
-  classic: { label: '飙升榜', desc: '近期播放热度飙升最快单曲', gradient: 'from-indigo-500/25 via-violet-500/10 to-transparent' },
+  douyin: { label: '抖音榜', desc: '官方抖音热歌榜实时同步 · 自动匹配高清全曲音源', gradient: 'from-pink-500/25 via-rose-500/10 to-transparent' },
+  rap: { label: '说唱榜', desc: '中文说唱热门单曲与嘻哈新作', gradient: 'from-orange-500/25 via-amber-500/10 to-transparent' },
+  electronic: { label: '电音榜', desc: '全球电子音乐与节奏精选单曲', gradient: 'from-cyan-500/25 via-sky-500/10 to-transparent' },
+  dance: { label: '舞曲榜', desc: '中文慢摇 DJ 与律动舞曲热单', gradient: 'from-fuchsia-500/25 via-pink-500/10 to-transparent' },
+  guofeng: { label: '国风榜', desc: '古风戏腔与新国潮人气单曲', gradient: 'from-emerald-500/25 via-teal-500/10 to-transparent' },
+  chinese: { label: '华语金曲', desc: '华语乐坛高人气流行单曲实时同步', gradient: 'from-amber-500/25 via-rose-500/10 to-transparent' },
+  cantonese: { label: '粤语经典', desc: '香港粤语流行榜与经典港乐', gradient: 'from-violet-500/25 via-indigo-500/10 to-transparent' },
   west: { label: '欧美流行', desc: '欧美流行热单与高口碑单曲', gradient: 'from-sky-500/25 via-cyan-500/10 to-transparent' },
-  jpkr: { label: '日韩精选', desc: 'J-Pop / K-Pop 人气热歌合集', gradient: 'from-fuchsia-500/25 via-purple-500/10 to-transparent' },
-  bilibili: { label: 'B站音乐', desc: 'B站音乐区实时飙升 · 翻唱 / Live / 动漫 OST / BGM 纯享音频直听', gradient: 'from-pink-500/25 via-sky-500/10 to-transparent' },
-  audius: { label: 'Audius', desc: '全球去中心化独立音乐 · 电音 / Lo-Fi / 原声无限制畅听与下载', gradient: 'from-purple-500/25 via-indigo-500/10 to-transparent' },
-  artists: { label: '歌手 · 专辑', desc: '点击任意歌手查看 TA 的全部高清专辑与热门单曲', gradient: 'from-amber-500/25 via-rose-500/10 to-transparent' },
-  mv: { label: '高清 MV', desc: '全网热门与最新官方高清 MV · 支持 1080P 蓝光在线观看与下载', gradient: 'from-violet-500/25 via-fuchsia-500/10 to-transparent' },
-  podcast: { label: '中文播客', desc: '精选公开中文播客 RSS · 支持科技/商业/文化/故事节目与自定义 RSS 订阅', gradient: 'from-amber-500/25 via-emerald-500/10 to-transparent' },
-  radio: { label: '24/7 电台', desc: '国内高速直连电台 · 流行 / 老歌 / 粤语 / 轻音乐', gradient: 'from-emerald-500/25 via-teal-500/10 to-transparent' },
-  favorites: { label: '我喜欢的音乐', desc: '保存在本机的个人红心收藏歌单', gradient: 'from-rose-500/25 via-amber-500/10 to-transparent' },
+  jp: { label: '日语精选', desc: '日本流行 J-Pop 与热门动漫原声', gradient: 'from-pink-500/25 via-purple-500/10 to-transparent' },
+  kr: { label: '韩语精选', desc: '韩国流行 K-Pop 人气榜单热歌', gradient: 'from-fuchsia-500/25 via-violet-500/10 to-transparent' },
+  artists: { label: '歌手专辑', desc: '点击任意歌手查看 TA 的全部高清专辑与热门单曲', gradient: 'from-amber-500/25 via-rose-500/10 to-transparent' },
+  mv: { label: '音乐视频', desc: '全网热门与最新官方高清 MV · 支持 1080P 蓝光在线观看与下载', gradient: 'from-violet-500/25 via-fuchsia-500/10 to-transparent' },
+  podcast: { label: '中文播客', desc: '精选公开中文播客节目 · 支持科技/商业/文化/故事与自定义 RSS', gradient: 'from-amber-500/25 via-emerald-500/10 to-transparent' },
+  radio: { label: '在线电台', desc: '国内高速直连电台 · 流行 / 老歌 / 粤语 / 轻音乐不间断收听', gradient: 'from-emerald-500/25 via-teal-500/10 to-transparent' },
+  materials: { label: '音效素材', desc: '免费可商用背景音乐与短视频音效 · 支持中英文搜索、在线试听与 MP3 一键下载', gradient: 'from-teal-500/25 via-emerald-500/10 to-transparent' },
+  favorites: { label: '我的收藏', desc: '保存在本机的个人红心收藏歌单', gradient: 'from-rose-500/25 via-amber-500/10 to-transparent' },
 };
-
-const DISCOVER_TABS: ChartTab[] = [
-  'hot',
-  'douyin',
-  'new',
-  'classic',
-  'west',
-  'jpkr',
-  'bilibili',
-  'audius',
-  'artists',
-  'mv',
-  'podcast',
-  'radio',
-];
 
 const SOURCE_FILTERS: Array<{ id: 'all' | Exclude<MusicPlatform, 'radio'>; label: string }> = [
   { id: 'all', label: '全平台' },
@@ -185,6 +211,7 @@ export default function MusicPage() {
   const { toast } = useToast();
   const currentTrack = useMusicStore((s) => s.currentTrack);
   const playing = useMusicStore((s) => s.playing);
+  const { style: spectrumStyle, label: spectrumLabel, cycleStyle: cycleSpectrumStyle } = useSpectrumStyle();
   const resolvedCover = useMusicStore((s) => s.resolvedCover);
   const lyrics = useMusicStore((s) => s.lyrics);
   const currentTime = useMusicStore((s) => s.currentTime);
@@ -222,6 +249,43 @@ export default function MusicPage() {
 
   const [activePodcastId, setActivePodcastId] = useState<string>(DEFAULT_PODCAST_FEEDS[0].id);
   const [podcastUrlDraft, setPodcastUrlDraft] = useState('');
+  const sidebarLyricsBoxRef = useRef<HTMLDivElement | null>(null);
+  const sidebarActiveLyricRef = useRef<HTMLButtonElement | null>(null);
+  const [sidebarSeeking, setSidebarSeeking] = useState<number | null>(null);
+
+  const seekMusicTo = useCallback((targetSec: number) => {
+    const dur = useMusicStore.getState().duration;
+    if (!dur || dur <= 0) return;
+    const clamped = Math.max(0, Math.min(dur, targetSec));
+    useMusicStore.getState().setTime(clamped, dur);
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        const ch = new BroadcastChannel(MUSIC_SYNC_CHANNEL);
+        ch.postMessage({ type: 'seek', time: clamped });
+        ch.close();
+      } catch { /* ignore */ }
+    }
+    window.dispatchEvent(new CustomEvent('lumina:music-seek', { detail: { time: clamped } }));
+  }, []);
+
+  const sidebarActiveLyricIdx = useMemo(() => {
+    if (!lyrics.length) return -1;
+    let idx = -1;
+    for (let i = 0; i < lyrics.length; i++) {
+      if (lyrics[i].time <= currentTime + 0.25) idx = i;
+      else break;
+    }
+    return idx;
+  }, [lyrics, currentTime]);
+
+  useEffect(() => {
+    if (!lyricsOpen || sidebarActiveLyricIdx < 0) return;
+    const box = sidebarLyricsBoxRef.current;
+    const el = sidebarActiveLyricRef.current;
+    if (!box || !el) return;
+    const top = Math.max(0, el.offsetTop - box.clientHeight / 2 + el.clientHeight / 2);
+    box.scrollTo({ top, behavior: 'smooth' });
+  }, [lyricsOpen, sidebarActiveLyricIdx]);
   const allPodcastFeeds: PodcastFeedItem[] = useMemo(
     () => [...customPodcastFeeds, ...DEFAULT_PODCAST_FEEDS],
     [customPodcastFeeds]
@@ -231,7 +295,11 @@ export default function MusicPage() {
   const [activeQuery, setActiveQuery] = useState('');
   const [sourceFilter, setSourceFilter] = useState<'all' | Exclude<MusicPlatform, 'radio'>>('all');
   const [activeTab, setActiveTab] = useState<ChartTab>('hot');
-  const [audiusGenre, setAudiusGenre] = useState<(typeof AUDIUS_GENRES)[number]>('全部');
+  const [lastRankTab, setLastRankTab] = useState<ChartTab>('hot');
+  const [lastRegionTab, setLastRegionTab] = useState<ChartTab>('chinese');
+  const [materialKind, setMaterialKind] = useState<MaterialKind>('bgm');
+  const [materialCatId, setMaterialCatId] = useState<string>(BGM_CATEGORIES[0].id);
+  const [materialTranslated, setMaterialTranslated] = useState<string>('');
   const [tracks, setTracks] = useState<MusicTrack[]>([]);
   const [loading, setLoading] = useState(false);
   const [apiBoxOpen, setApiBoxOpen] = useState(false);
@@ -681,7 +749,7 @@ export default function MusicPage() {
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [tvActive, activeMv, mvItems, openMvPlayer]);
 
-  const loadChart = useCallback(async (tab: ChartTab) => {
+  const loadChart = useCallback(async (tab: ChartTab, forceRefresh = false) => {
     if (tab === 'mv') {
       setSelectedArtist('');
       setSelectedAlbum(null);
@@ -703,7 +771,58 @@ export default function MusicPage() {
       return;
     }
     if (tab === 'radio') {
-      setTracks(CURATED_RADIO_STATIONS);
+      listAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      listAbortRef.current = ctrl;
+      setLoading(true);
+      try {
+        const sp = new URLSearchParams({ type: 'radio' });
+        if (forceRefresh) sp.set('refresh', '1');
+        const res = await fetch(`/api/music/chart?${sp.toString()}`, { signal: ctrl.signal });
+        const data = (await res.json()) as { list?: MusicTrack[] };
+        if (!ctrl.signal.aborted) {
+          setTracks(data.list && data.list.length > 0 ? data.list : CURATED_RADIO_STATIONS);
+        }
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        setTracks(CURATED_RADIO_STATIONS);
+      } finally {
+        if (!ctrl.signal.aborted) setLoading(false);
+      }
+      return;
+    }
+    if (tab === 'materials') {
+      listAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      listAbortRef.current = ctrl;
+      setLoading(true);
+      try {
+        const sp = new URLSearchParams({ kind: materialKind, cat: materialCatId });
+        if (forceRefresh) sp.set('refresh', '1');
+        const res = await fetch(`/api/music/materials?${sp.toString()}`, { signal: ctrl.signal });
+        const data = (await res.json()) as { list?: MaterialAudioItem[]; error?: string };
+        if (!res.ok) throw new Error(data.error || '素材加载失败');
+        if (!ctrl.signal.aborted) {
+          setMaterialTranslated('');
+          setTracks(
+            (data.list ?? []).map((item) => ({
+              id: item.id,
+              name: item.title,
+              artist: item.author,
+              album: [item.category, item.duration, item.license].filter(Boolean).join(' · '),
+              source: 'audius',
+              directUrl: item.audioUrl,
+              playUrl: item.audioUrl,
+            }))
+          );
+        }
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        toast(err instanceof Error ? err.message : '素材加载失败', 'error');
+        setTracks([]);
+      } finally {
+        if (!ctrl.signal.aborted) setLoading(false);
+      }
       return;
     }
     if (tab === 'podcast') {
@@ -734,11 +853,9 @@ export default function MusicPage() {
     const ctrl = new AbortController();
     listAbortRef.current = ctrl;
     const hasLx = Boolean(useMusicStore.getState().activeLxScriptId);
-    const cacheKey = tab === 'audius' && audiusGenre !== '全部'
-      ? buildMusicChartCacheKey(`audius:${audiusGenre}`, hasLx)
-      : buildMusicChartCacheKey(tab, hasLx);
+    const cacheKey = buildMusicChartCacheKey(tab, hasLx);
     let showedCached = false;
-    const hit = await getSmartCache<MusicTrack[]>(cacheKey);
+    const hit = forceRefresh ? null : await getSmartCache<MusicTrack[]>(cacheKey);
     if (ctrl.signal.aborted) return;
     if (hit && hit.data.length > 0) {
       showedCached = true;
@@ -750,8 +867,8 @@ export default function MusicPage() {
     }
     try {
       const sp = new URLSearchParams({ type: tab });
-      if (tab === 'audius' && audiusGenre !== '全部') sp.set('genre', audiusGenre);
       if (hasLx) sp.set('hasLx', '1');
+      if (forceRefresh) sp.set('refresh', '1');
       const res = await fetch(`/api/music/chart?${sp.toString()}`, { signal: ctrl.signal });
       if (!res.ok) throw new Error('榜单加载失败');
       const data = (await res.json()) as { list?: MusicTrack[] };
@@ -772,7 +889,7 @@ export default function MusicPage() {
     } finally {
       if (!ctrl.signal.aborted) setLoading(false);
     }
-  }, [openArtist, selectedArtist, loadMvs, mvMode, mvArea, audiusGenre, activePodcastId, allPodcastFeeds, toast]);
+  }, [openArtist, selectedArtist, loadMvs, mvMode, mvArea, activePodcastId, allPodcastFeeds, materialKind, materialCatId, toast]);
 
   const runSearch = useCallback(
     async (kw: string, src: 'all' | Exclude<MusicPlatform, 'radio'>) => {
@@ -784,6 +901,38 @@ export default function MusicPage() {
       setArtistAlbums([]);
       if (activeTab === 'mv') {
         void loadMvs({ mode: 'search', q });
+        return;
+      }
+      if (activeTab === 'materials') {
+        listAbortRef.current?.abort();
+        const ctrl = new AbortController();
+        listAbortRef.current = ctrl;
+        setLoading(true);
+        try {
+          const sp = new URLSearchParams({ kind: materialKind, q });
+          const res = await fetch(`/api/music/materials?${sp.toString()}`, { signal: ctrl.signal });
+          const data = (await res.json()) as { list?: MaterialAudioItem[]; translatedQuery?: string; error?: string };
+          if (!res.ok) throw new Error(data.error || '素材搜索失败');
+          if (!ctrl.signal.aborted) {
+            setMaterialTranslated(data.translatedQuery && data.translatedQuery !== q ? data.translatedQuery : '');
+            setTracks(
+              (data.list ?? []).map((item) => ({
+                id: item.id,
+                name: item.title,
+                artist: item.author,
+                album: [item.category, item.duration, item.license].filter(Boolean).join(' · '),
+                source: 'audius',
+                directUrl: item.audioUrl,
+                playUrl: item.audioUrl,
+              }))
+            );
+          }
+        } catch (err) {
+          if (err instanceof DOMException && err.name === 'AbortError') return;
+          toast(err instanceof Error ? err.message : '素材搜索失败', 'error');
+        } finally {
+          if (!ctrl.signal.aborted) setLoading(false);
+        }
         return;
       }
       listAbortRef.current?.abort();
@@ -806,7 +955,7 @@ export default function MusicPage() {
         if (!ctrl.signal.aborted) setLoading(false);
       }
     },
-    [toast, activeTab, loadMvs]
+    [toast, activeTab, loadMvs, materialKind]
   );
 
   useEffect(() => {
@@ -927,12 +1076,17 @@ export default function MusicPage() {
       id: t.id,
       source: t.source,
       br: quality,
+      title: t.name,
+      artist: t.artist,
       download: '1',
       filename: `${t.name} - ${t.artist}`,
     });
     if (lxUrl) {
       sp.set('playUrl', lxUrl);
       sp.set('lxResolved', '1');
+    } else if (t.directUrl) {
+      sp.set('playUrl', t.directUrl);
+      sp.set('allowShort', '1');
     } else if (t.playUrl) {
       sp.set('playUrl', t.playUrl);
     }
@@ -957,12 +1111,21 @@ export default function MusicPage() {
           ? `/api/music/pic?url=${encodeURIComponent(artistAlbums[0].coverUrl)}`
           : buildCoverProxy(heroTrack);
   const featuredTop =
-    !activeQuery && activeTab !== 'radio' && activeTab !== 'podcast' && activeTab !== 'artists' && activeTab !== 'mv'
+    !activeQuery &&
+    activeTab !== 'radio' &&
+    activeTab !== 'podcast' &&
+    activeTab !== 'artists' &&
+    activeTab !== 'mv' &&
+    activeTab !== 'materials'
       ? tracks.slice(0, 5)
       : [];
 
   if (tvActive) {
-    const tvTabs: ChartTab[] = ['douyin', 'hot', 'new', 'classic', 'west', 'jpkr', 'bilibili', 'mv', 'podcast', 'radio', 'favorites'];
+    const tvTabs: ChartTab[] = [
+      'hot', 'soar', 'new', 'douyin', 'rap', 'electronic', 'dance', 'guofeng',
+      'chinese', 'cantonese', 'west', 'jp', 'kr',
+      'mv', ...(IS_ANDROID_EXPORT ? [] : ['podcast' as const]), 'radio', 'favorites',
+    ];
     let activeLyricIdx = -1;
     for (let i = 0; i < lyrics.length; i++) {
       if (lyrics[i].time <= currentTime + 0.25) activeLyricIdx = i;
@@ -1013,6 +1176,21 @@ export default function MusicPage() {
             >
               {activeTab === 'mv' ? '遥控搜 MV' : '遥控搜歌'}
             </button>
+            {activeTab !== 'mv' && (
+              <button
+                type="button"
+                data-tv-focus="1"
+                onClick={cycleSpectrumStyle}
+                className={cn(
+                  'px-3.5 py-2 rounded-xl text-sm font-medium border',
+                  spectrumStyle !== 'off'
+                    ? 'bg-accent/15 border-accent/40 text-accent'
+                    : 'bg-chip border-line text-muted'
+                )}
+              >
+                动效 · {spectrumLabel}
+              </button>
+            )}
             {activeTab !== 'mv' && tracks.length > 0 && (
               <button
                 type="button"
@@ -1091,6 +1269,9 @@ export default function MusicPage() {
                         type="button"
                         data-tv-focus="1"
                         onClick={() => void openMvPlayer(mv)}
+                      onMouseEnter={() => {
+                        void fetch(`/api/music/mv?id=${encodeURIComponent(mv.id)}`).catch(() => {});
+                      }}
                         className="card group text-left rounded-2xl overflow-hidden bg-surface-raised/60 border border-line/70 flex flex-col"
                       >
                         <div className="relative aspect-video w-full bg-chip overflow-hidden">
@@ -1105,12 +1286,12 @@ export default function MusicPage() {
                             />
                           )}
                           {mv.durationMs > 0 && (
-                            <span className="absolute bottom-2 right-2 px-1.5 py-0.5 rounded bg-black/75 text-[11px] text-white tabular-nums">
+                            <span className="absolute bottom-2 right-2 px-1.5 py-0.5 rounded bg-black/75 text-xs text-white tabular-nums">
                               {formatMvDuration(mv.durationMs)}
                             </span>
                           )}
                           {mv.playCount > 0 && (
-                            <span className="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-black/65 text-[11px] text-white/90 tabular-nums">
+                            <span className="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-black/65 text-xs text-white/90 tabular-nums">
                               ▶ {formatPlayCount(mv.playCount)}
                             </span>
                           )}
@@ -1148,9 +1329,9 @@ export default function MusicPage() {
             </div>
           </div>
         ) : (
-        <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-5 min-h-0 overflow-hidden">
-          {/* 左侧：100% 铺满视口高度的大行距歌单 */}
-          <div className="lg:col-span-7 h-full min-h-0 bg-surface-raised/50 border border-line/70 rounded-2xl p-4 overflow-y-auto space-y-1.5">
+        <div className="flex-1 flex flex-row gap-5 min-h-0 overflow-hidden">
+          {/* 左侧：100% 锁定视口高度的大行距歌单（用 flex 替代 CSS Grid 防止 Chromium <87 把右侧歌词与播控撑出屏幕） */}
+          <div className="flex-[7] min-w-0 h-full min-h-0 bg-surface-raised/50 border border-line/70 rounded-2xl p-4 overflow-y-auto space-y-1.5">
             {loading && tracks.length === 0 ? (
               <LoadingState />
             ) : tracks.length === 0 ? (
@@ -1163,9 +1344,9 @@ export default function MusicPage() {
                     key={`${t.source}:${t.id}:${idx}`}
                     type="button"
                     data-tv-focus="1"
-                    onClick={() => playTrack(t, tracks)}
+                    onClick={() => playTrack(t, tracks, idx)}
                     className={cn(
-                      'w-full flex items-center justify-between gap-3 px-4 py-3 rounded-xl text-left transition-all',
+                      'relative overflow-hidden w-full flex items-center justify-between gap-3 px-4 py-3 rounded-xl text-left transition-all',
                       isCur
                         ? 'bg-accent text-on-accent font-semibold shadow-md'
                         : 'bg-surface/60 hover:bg-chip text-content'
@@ -1191,12 +1372,17 @@ export default function MusicPage() {
             )}
           </div>
 
-          {/* 右侧：客厅大屏封面 + 同步大号歌词 + 遥控播控 */}
-          <div className="lg:col-span-5 bg-surface-raised/60 border border-line/70 rounded-2xl p-6 flex flex-col items-center justify-between gap-5">
+          {/* 右侧：客厅大屏封面 + 同步大号歌词 + 遥控播控 + 全宽底部音频律动频谱 */}
+          <div className="relative overflow-hidden flex-[5] min-w-0 h-full min-h-0 bg-surface-raised/60 border border-line/70 rounded-2xl p-5 flex flex-col items-center justify-between gap-3">
+            {currentTrack && spectrumStyle !== 'off' && (
+              <div className="absolute left-0 right-0 bottom-0 h-32 pointer-events-none overflow-hidden opacity-45">
+                <MusicSpectrum playing={playing} bars={44} />
+              </div>
+            )}
             {currentTrack ? (
               <>
-                <div className="flex flex-col items-center text-center gap-3 w-full">
-                  <div className="w-40 h-40 rounded-2xl bg-chip border border-line/70 overflow-hidden shadow-2xl flex items-center justify-center">
+                <div className="relative z-10 shrink-0 flex flex-col items-center text-center gap-2.5 w-full">
+                  <div className="w-32 h-32 rounded-2xl bg-chip border border-line/70 overflow-hidden shadow-2xl flex items-center justify-center">
                     {tvCover ? (
                       // eslint-disable-next-line @next/next/no-img-element
                       <img src={tvCover} alt={currentTrack.name} referrerPolicy="no-referrer" className="w-full h-full object-cover" />
@@ -1205,24 +1391,24 @@ export default function MusicPage() {
                     )}
                   </div>
                   <div className="w-full">
-                    <h2 className="text-xl font-bold text-content truncate">{currentTrack.name}</h2>
-                    <p className="text-sm text-faint truncate mt-1">{currentTrack.artist}</p>
+                    <h2 className="text-lg font-bold text-content truncate">{currentTrack.name}</h2>
+                    <p className="text-xs text-faint truncate mt-0.5">{currentTrack.artist}</p>
                   </div>
                 </div>
 
                 {/* 大号同步滚动歌词 */}
-                <div className="w-full flex-1 flex flex-col items-center justify-center gap-2 py-2 min-h-[180px] text-center">
+                <div className="relative z-10 w-full flex-1 min-h-0 overflow-hidden flex flex-col items-center justify-center gap-1.5 py-1 text-center">
                   {visibleLyrics.length > 0 ? (
-                    visibleLyrics.map((line, i) => {
+                    visibleLyrics.slice(0, 5).map((line, i) => {
                       const realIdx = Math.max(0, activeLyricIdx - 2) + i;
                       const isCurLine = realIdx === activeLyricIdx;
                       return (
                         <p
                           key={`${line.time}-${i}`}
                           className={cn(
-                            'transition-all duration-200 px-2',
+                            'w-full truncate px-2 transition-all duration-200',
                             isCurLine
-                              ? 'text-xl font-bold text-accent scale-105'
+                              ? 'text-lg font-bold text-accent'
                               : 'text-sm text-faint/80'
                           )}
                         >
@@ -1236,7 +1422,7 @@ export default function MusicPage() {
                 </div>
 
                 {/* 进度条 + 遥控大播控按钮 */}
-                <div className="w-full space-y-3">
+                <div className="relative z-10 shrink-0 w-full space-y-2.5">
                   <div className="flex items-center gap-3 text-xs text-faint tabular-nums">
                     <span>{formatTime(currentTime)}</span>
                     <div className="flex-1 h-1.5 rounded-full bg-chip overflow-hidden">
@@ -1247,12 +1433,12 @@ export default function MusicPage() {
                     </div>
                     <span>{formatTime(duration)}</span>
                   </div>
-                  <div className="flex items-center justify-center gap-4">
+                  <div className="flex items-center justify-center gap-3">
                     <button
                       type="button"
                       data-tv-focus="1"
                       onClick={playPrev}
-                      className="px-5 py-2.5 rounded-xl bg-chip hover:bg-chip-hover text-content text-sm font-medium"
+                      className="px-4 py-2 rounded-xl bg-chip hover:bg-chip-hover text-content text-sm font-medium"
                     >
                       上一首
                     </button>
@@ -1260,7 +1446,7 @@ export default function MusicPage() {
                       type="button"
                       data-tv-focus="1"
                       onClick={() => setPlaying(!playing)}
-                      className="px-7 py-2.5 rounded-xl bg-accent text-on-accent text-base font-bold shadow-lg"
+                      className="px-6 py-2 rounded-xl bg-accent text-on-accent text-sm font-bold shadow-lg"
                     >
                       {playing ? '暂停' : '播放'}
                     </button>
@@ -1268,7 +1454,7 @@ export default function MusicPage() {
                       type="button"
                       data-tv-focus="1"
                       onClick={playNext}
-                      className="px-5 py-2.5 rounded-xl bg-chip hover:bg-chip-hover text-content text-sm font-medium"
+                      className="px-4 py-2 rounded-xl bg-chip hover:bg-chip-hover text-content text-sm font-medium"
                     >
                       下一首
                     </button>
@@ -1276,10 +1462,10 @@ export default function MusicPage() {
                 </div>
               </>
             ) : (
-              <div className="flex-1 flex flex-col items-center justify-center text-center gap-2 text-faint">
+              <div className="relative z-10 flex-1 flex flex-col items-center justify-center text-center gap-2 text-faint">
                 <span className="text-5xl text-accent/60">♪</span>
                 <p className="text-base text-content font-medium">选择左侧任意歌曲开始播放</p>
-                <p className="text-xs">支持客厅大屏同步歌词与连续播控</p>
+                <p className="text-xs">支持客厅大屏同步歌词、律动频谱与连续播控</p>
               </div>
             )}
           </div>
@@ -1294,7 +1480,7 @@ export default function MusicPage() {
             role="dialog"
             aria-modal="true"
             aria-label={`正在播放 MV：${activeMv.name}`}
-            className="fixed inset-0 z-50 bg-black flex flex-col outline-none"
+            className="fixed top-0 right-0 bottom-0 left-0 z-50 bg-black flex flex-col outline-none"
           >
             <div className="shrink-0 flex items-center justify-between gap-4 px-6 py-3 bg-gradient-to-b from-black/90 to-black/40 border-b border-white/10">
               <div className="min-w-0">
@@ -1380,53 +1566,40 @@ export default function MusicPage() {
         <aside className="hidden lg:flex w-[228px] shrink-0 flex-col border-r border-line/70 bg-surface-raised/40 px-3 py-5 justify-between sticky top-14 h-[calc(100vh-3.5rem)] overflow-y-auto scrollbar-thin">
           <div className="space-y-6">
             <div>
-              <p className="px-3 mb-2 text-[11px] font-semibold uppercase tracking-wider text-faint">
+              <p className="px-3 mb-2 text-xs font-semibold uppercase tracking-wider text-faint">
                 发现音乐
               </p>
               <nav className="space-y-1">
-                {DISCOVER_TABS.map((tab) => {
-                  const active = !activeQuery && activeTab === tab;
+                {SIDEBAR_DISCOVER_ITEMS.map((item) => {
+                  const active =
+                    !activeQuery &&
+                    (item.id === 'ranks'
+                      ? isRankTab(activeTab)
+                      : item.id === 'regions'
+                        ? isRegionTab(activeTab)
+                        : activeTab === item.defaultTab);
                   return (
                     <button
-                      key={tab}
+                      key={item.id}
                       type="button"
                       onClick={() => {
                         setActiveQuery('');
-                        setActiveTab(tab);
+                        if (item.id === 'ranks') {
+                          setActiveTab(lastRankTab);
+                        } else if (item.id === 'regions') {
+                          setActiveTab(lastRegionTab);
+                        } else {
+                          setActiveTab(item.defaultTab);
+                        }
                       }}
                       className={cn(
-                        'w-full flex items-center justify-between px-3 py-2 rounded-xl text-sm transition-colors',
+                        'w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm transition-colors',
                         active
                           ? 'bg-accent text-on-accent font-semibold shadow-sm'
                           : 'text-muted hover:text-content hover:bg-hover'
                       )}
                     >
-                      <span>{CHART_META[tab].label}</span>
-                      {tab === 'bilibili' && (
-                        <span className={cn('text-[10px] px-1.5 py-0.5 rounded', active ? 'bg-black/20' : 'bg-chip text-faint')}>
-                          B站
-                        </span>
-                      )}
-                      {tab === 'audius' && (
-                        <span className={cn('text-[10px] px-1.5 py-0.5 rounded', active ? 'bg-black/20' : 'bg-chip text-faint')}>
-                          OPEN
-                        </span>
-                      )}
-                      {tab === 'mv' && (
-                        <span className={cn('text-[10px] px-1.5 py-0.5 rounded', active ? 'bg-black/20' : 'bg-chip text-faint')}>
-                          1080P
-                        </span>
-                      )}
-                      {tab === 'podcast' && (
-                        <span className={cn('text-[10px] px-1.5 py-0.5 rounded', active ? 'bg-black/20' : 'bg-chip text-faint')}>
-                          RSS
-                        </span>
-                      )}
-                      {tab === 'radio' && (
-                        <span className={cn('text-[10px] px-1.5 py-0.5 rounded', active ? 'bg-black/20' : 'bg-chip text-faint')}>
-                          LIVE
-                        </span>
-                      )}
+                      <span>{item.label}</span>
                     </button>
                   );
                 })}
@@ -1434,8 +1607,8 @@ export default function MusicPage() {
             </div>
 
             <div>
-              <p className="px-3 mb-2 text-[11px] font-semibold uppercase tracking-wider text-faint">
-                我的音乐库
+              <p className="px-3 mb-2 text-xs font-semibold uppercase tracking-wider text-faint">
+                我的音乐
               </p>
               <nav className="space-y-1">
                 <button
@@ -1445,82 +1618,141 @@ export default function MusicPage() {
                     setActiveTab('favorites');
                   }}
                   className={cn(
-                    'w-full flex items-center justify-between px-3 py-2 rounded-xl text-sm transition-colors',
+                    'w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm transition-colors',
                     !activeQuery && activeTab === 'favorites'
                       ? 'bg-accent text-on-accent font-semibold shadow-sm'
                       : 'text-muted hover:text-content hover:bg-hover'
                   )}
                 >
-                  <span>我喜欢的音乐</span>
+                  <span>我的收藏</span>
                   {favorites.length > 0 && (
-                    <span className="text-[11px] tabular-nums opacity-80">{favorites.length}</span>
+                    <span className="text-xs tabular-nums opacity-80">{favorites.length}</span>
                   )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setApiBoxOpen((v) => !v)}
-                  className={cn(
-                    'w-full flex items-center justify-between px-3 py-2 rounded-xl text-sm transition-colors',
-                    apiBoxOpen ? 'bg-chip text-content font-medium' : 'text-muted hover:text-content hover:bg-hover'
-                  )}
-                >
-                  <span>音源设置</span>
-                  <span className="text-[10px] text-faint">
-                    {activeLxScript ? '洛雪' : customMusicApi ? '自定义' : '内置'}
-                  </span>
                 </button>
               </nav>
             </div>
           </div>
 
-          {/* 侧栏底部当前播放迷你卡片（含实时歌词与进度显示） */}
+          {/* 侧栏底部：利用空白空间展开同步滚动歌词 + 当前播放迷你卡片 */}
           {currentTrack && (
-            <div className="mt-4 rounded-xl border border-line/70 bg-card p-2.5 space-y-2">
-              <div className="flex items-center gap-2.5">
-                <div className="w-10 h-10 rounded-lg bg-chip overflow-hidden shrink-0">
-                  <MusicCoverImg
-                    src={resolvedCover ? `/api/music/pic?url=${encodeURIComponent(resolvedCover)}&q=${encodeURIComponent(`${currentTrack.name} ${currentTrack.artist}`)}` : buildCoverProxy(currentTrack)}
-                    alt={currentTrack.name}
-                    className="w-full h-full object-cover"
-                  />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <p className="text-xs font-semibold text-content truncate">{currentTrack.name}</p>
-                  <p className="text-[11px] text-faint truncate">{currentTrack.artist}</p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setLyricsOpen(!lyricsOpen)}
-                  className={cn(
-                    'shrink-0 text-[11px] px-2 py-1 rounded-md transition-colors',
-                    lyricsOpen ? 'bg-accent text-on-accent' : 'bg-accent/15 text-accent hover:bg-accent hover:text-white'
-                  )}
-                  title="展开/收起同步歌词"
-                >
-                  歌词
-                </button>
-              </div>
-              {!currentTrack.isRadio && duration > 0 && (
-                <div className="space-y-1">
-                  <div className="h-1 w-full rounded-full bg-chip overflow-hidden">
-                    <div
-                      className="h-full bg-accent rounded-full transition-[width]"
-                      style={{ width: `${Math.min(100, (currentTime / duration) * 100)}%` }}
-                    />
+            <div className="mt-auto pt-4 space-y-2">
+              {lyricsOpen && (
+                <div className="rounded-xl border border-line/70 bg-card/90 overflow-hidden flex flex-col">
+                  <div className="flex items-center justify-between px-3 py-2 border-b border-line/50 text-[11px]">
+                    <span className="font-semibold text-content truncate">同步歌词</span>
+                    <button
+                      type="button"
+                      onClick={() => setLyricsOpen(false)}
+                      className="text-faint hover:text-content transition-colors shrink-0"
+                    >
+                      收起
+                    </button>
                   </div>
-                  <div className="flex items-center justify-between text-[10px] text-faint tabular-nums">
-                    <span className="truncate text-accent/85 max-w-[110px]">
-                      {(() => {
-                        for (let i = lyrics.length - 1; i >= 0; i--) {
-                          if (lyrics[i].time <= currentTime + 0.25) return lyrics[i].text;
-                        }
-                        return '♪ 播放中';
-                      })()}
-                    </span>
-                    <span className="shrink-0">{formatTime(currentTime)} / {formatTime(duration)}</span>
+                  <div
+                    ref={sidebarLyricsBoxRef}
+                    className="relative h-56 overflow-y-auto px-3 py-3 space-y-2 text-center scrollbar-thin"
+                  >
+                    {lyrics.length === 0 ? (
+                      <p className="text-xs text-faint py-16">
+                        {currentTrack.isRadio ? '在线广播电台暂无歌词' : '暂无同步歌词 / 纯音乐'}
+                      </p>
+                    ) : (
+                      lyrics.map((line, i) => (
+                        <button
+                          key={`${line.time}-${i}`}
+                          type="button"
+                          ref={i === sidebarActiveLyricIdx ? sidebarActiveLyricRef : undefined}
+                          onClick={() => seekMusicTo(line.time)}
+                          title="点击跳转到这句歌词"
+                          className={cn(
+                            'block w-full text-xs leading-relaxed transition-all hover:text-content',
+                            i === sidebarActiveLyricIdx
+                              ? 'text-accent font-semibold scale-[1.02]'
+                              : 'text-muted/70'
+                          )}
+                        >
+                          {line.text}
+                        </button>
+                      ))
+                    )}
                   </div>
                 </div>
               )}
+
+              <div className="rounded-xl border border-line/70 bg-card p-2.5 space-y-2">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-10 h-10 rounded-lg bg-chip overflow-hidden shrink-0">
+                    <MusicCoverImg
+                      key={`${currentTrack.source}:${currentTrack.id}:${resolvedCover || currentTrack.coverUrl || ''}`}
+                      src={resolvedCover ? `/api/music/pic?url=${encodeURIComponent(resolvedCover)}&q=${encodeURIComponent(`${currentTrack.name} ${currentTrack.artist}`)}` : buildCoverProxy(currentTrack)}
+                      alt={currentTrack.name}
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-semibold text-content truncate">{currentTrack.name}</p>
+                    <p className="text-xs text-faint truncate">{currentTrack.artist}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setLyricsOpen(!lyricsOpen)}
+                    className={cn(
+                      'shrink-0 text-xs px-2 py-1 rounded-md transition-colors',
+                      lyricsOpen ? 'bg-accent text-on-accent' : 'bg-accent/15 text-accent hover:bg-accent hover:text-white'
+                    )}
+                    title="在左侧栏展开/收起同步歌词"
+                  >
+                    歌词
+                  </button>
+                </div>
+                {!currentTrack.isRadio && duration > 0 && (
+                  <div className="space-y-1">
+                    {(() => {
+                      const shownTime = sidebarSeeking ?? currentTime;
+                      const pct = Math.min(100, (shownTime / duration) * 100);
+                      return (
+                        <>
+                          <div className="relative h-3 flex items-center group cursor-pointer" title="点击或拖动调整播放进度">
+                            <div className="w-full h-1 group-hover:h-1.5 rounded-full bg-chip overflow-hidden transition-[height] pointer-events-none">
+                              <div
+                                className="h-full bg-accent rounded-full transition-[width] duration-75"
+                                style={{ width: `${pct}%` }}
+                              />
+                            </div>
+                            <input
+                              type="range"
+                              min={0}
+                              max={duration}
+                              step={0.5}
+                              value={Math.min(duration, shownTime)}
+                              onChange={(e) => {
+                                const val = Number(e.target.value);
+                                setSidebarSeeking(val);
+                                seekMusicTo(val);
+                              }}
+                              onPointerUp={() => setSidebarSeeking(null)}
+                              onKeyUp={() => setSidebarSeeking(null)}
+                              onBlur={() => setSidebarSeeking(null)}
+                              aria-label="歌曲播放进度"
+                              className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                            />
+                            <div
+                              className="pointer-events-none absolute w-2.5 h-2.5 rounded-full bg-white border-2 border-accent shadow -translate-x-1/2 opacity-0 group-hover:opacity-100 transition-opacity"
+                              style={{ left: `${pct}%` }}
+                            />
+                          </div>
+                          <div className="flex items-center justify-between text-[11px] text-faint tabular-nums">
+                            <span className="truncate text-accent/85 max-w-[110px]">
+                              {sidebarActiveLyricIdx >= 0 ? lyrics[sidebarActiveLyricIdx].text : '♪ 播放中'}
+                            </span>
+                            <span className="shrink-0">{formatTime(shownTime)} / {formatTime(duration)}</span>
+                          </div>
+                        </>
+                      );
+                    })()}
+                  </div>
+                )}
+              </div>
             </div>
           )}
         </aside>
@@ -1544,7 +1776,9 @@ export default function MusicPage() {
                   placeholder={
                     activeTab === 'mv'
                       ? '搜索 MV 歌名或歌手（如：邓紫棋、许嵩、林俊杰、Taylor Swift）...'
-                      : '搜索歌曲、歌手、专辑（如：周杰伦、林俊杰、晴天）...'
+                      : activeTab === 'materials'
+                        ? '搜索免费商用配乐或音效（支持中文，如：转场、鼓掌、雨声、史诗、钢琴、搞笑）...'
+                        : '搜索歌曲、歌手、专辑（如：周杰伦、林俊杰、晴天）...'
                   }
                   className="input w-full h-10 pl-3.5 pr-16 rounded-xl"
                 />
@@ -1606,38 +1840,67 @@ export default function MusicPage() {
                   </button>
                 ))}
               </div>
+
+              <button
+                type="button"
+                onClick={() => setApiBoxOpen((v) => !v)}
+                className={cn(
+                  'h-9 px-2.5 rounded-xl border text-xs transition-colors inline-flex items-center gap-1.5',
+                  apiBoxOpen || activeLxScript
+                    ? 'border-accent/40 bg-accent/10 text-accent'
+                    : 'border-line/60 bg-chip text-muted hover:text-content'
+                )}
+                title="扩展音源（内置音源已自动保活开箱即用，可按需导入洛雪无损脚本）"
+              >
+                <Icon name="gear" className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">{activeLxScript ? '洛雪无损' : '扩展音源'}</span>
+              </button>
             </div>
           </div>
 
           {/* 移动端横向频道切换 */}
           <div className="lg:hidden flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-thin">
-            {([...DISCOVER_TABS, 'favorites'] as ChartTab[]).map((tab) => (
-              <button
-                key={tab}
-                type="button"
-                onClick={() => {
-                  setActiveQuery('');
-                  setActiveTab(tab);
-                }}
-                className={cn(
-                  'shrink-0 px-3 py-1.5 rounded-full text-xs font-medium transition-colors',
-                  !activeQuery && activeTab === tab
-                    ? 'bg-accent text-on-accent'
-                    : 'bg-chip text-muted hover:text-content'
-                )}
-              >
-                {CHART_META[tab].label}
-              </button>
-            ))}
+            {SIDEBAR_DISCOVER_ITEMS.map((item) => {
+              const active =
+                !activeQuery &&
+                (item.id === 'ranks'
+                  ? isRankTab(activeTab)
+                  : item.id === 'regions'
+                    ? isRegionTab(activeTab)
+                    : activeTab === item.defaultTab);
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    setActiveQuery('');
+                    if (item.id === 'ranks') setActiveTab(lastRankTab);
+                    else if (item.id === 'regions') setActiveTab(lastRegionTab);
+                    else setActiveTab(item.defaultTab);
+                  }}
+                  className={cn(
+                    'shrink-0 px-3 py-1.5 rounded-full text-xs font-medium transition-colors',
+                    active ? 'bg-accent text-on-accent' : 'bg-chip text-muted hover:text-content'
+                  )}
+                >
+                  {item.label}
+                </button>
+              );
+            })}
             <button
               type="button"
-              onClick={() => setApiBoxOpen((v) => !v)}
+              onClick={() => {
+                setActiveQuery('');
+                setActiveTab('favorites');
+              }}
               className={cn(
                 'shrink-0 px-3 py-1.5 rounded-full text-xs font-medium transition-colors',
-                apiBoxOpen ? 'bg-accent/20 text-accent border border-accent/40' : 'bg-chip text-muted hover:text-content'
+                !activeQuery && activeTab === 'favorites'
+                  ? 'bg-accent text-on-accent'
+                  : 'bg-chip text-muted hover:text-content'
               )}
             >
-              音源设置{activeLxScript ? '·洛雪' : ''}
+              我的收藏
             </button>
           </div>
 
@@ -1645,9 +1908,9 @@ export default function MusicPage() {
             <div className="rounded-2xl border border-line/70 bg-card p-4 space-y-4 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h2 className="text-sm font-semibold text-content">自定义音源与洛雪脚本配置</h2>
-                  <p className="text-[11px] text-faint mt-0.5">
-                    支持标准洛雪 <code className="text-accent">.js</code> 音源脚本（纯隔离沙箱运行，无本地权限泄露风险）与 Meting 聚合节点
+                  <h2 className="text-sm font-semibold text-content">扩展音源设置（可选）</h2>
+                  <p className="text-xs text-faint mt-0.5">
+                    内置音源已接入云端每日自动测活节点与全曲兜底，不配置也能直接畅听与下载；仅在需导入第三方洛雪 <code className="text-accent">.js</code> 无损脚本或自建节点时配置。
                   </p>
                 </div>
                 <button
@@ -1665,7 +1928,7 @@ export default function MusicPage() {
                   <div className="flex items-center gap-2">
                     <span className="font-semibold text-content">洛雪自定义音源 (.js)</span>
                     {activeLxScript && (
-                      <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 text-[10px]">
+                      <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 text-[11px]">
                         当前启用：{activeLxScript.name}
                       </span>
                     )}
@@ -1734,7 +1997,7 @@ export default function MusicPage() {
                       onChange={(e) => setLxCodeDraft(e.target.value)}
                       rows={6}
                       placeholder="//@name 我的洛雪音源&#10;//@version 1.0.0&#10;const { EVENT_NAMES, on, send, request } = globalThis.lx..."
-                      className="input w-full py-2 font-mono text-[11px] leading-relaxed"
+                      className="input w-full py-2 font-mono text-xs leading-relaxed"
                     />
                     <div className="flex justify-end gap-2">
                       <button
@@ -1760,7 +2023,7 @@ export default function MusicPage() {
                 )}
 
                 {lxScripts.length === 0 ? (
-                  <p className="text-[11px] text-faint">
+                  <p className="text-xs text-faint">
                     暂未添加洛雪音源脚本。导入后可配合内置网易云 / B站音乐 / Audius 使用，自动保留并解锁更多 VIP 与无损曲目。
                   </p>
                 ) : (
@@ -1780,23 +2043,23 @@ export default function MusicPage() {
                             <div className="flex flex-wrap items-center gap-1.5">
                               <span className="font-semibold text-content">{sc.name}</span>
                               {sc.version && (
-                                <span className="px-1.5 py-0.5 rounded bg-chip text-[10px] text-faint">
+                                <span className="px-1.5 py-0.5 rounded bg-chip text-[11px] text-faint">
                                   {sc.version}
                                 </span>
                               )}
-                              {sc.author && <span className="text-[11px] text-faint">by {sc.author}</span>}
+                              {sc.author && <span className="text-xs text-faint">by {sc.author}</span>}
                               {sc.supportedSources?.map((code) => (
                                 <span
                                   key={code}
-                                  className="px-1.5 py-0.5 rounded bg-accent/15 text-accent text-[10px]"
+                                  className="px-1.5 py-0.5 rounded bg-accent/15 text-accent text-[11px]"
                                 >
                                   {LX_SOURCE_LABELS[code] || code}
                                 </span>
                               ))}
                             </div>
-                            {sc.description && <p className="text-[11px] text-muted line-clamp-1">{sc.description}</p>}
+                            {sc.description && <p className="text-xs text-muted line-clamp-1">{sc.description}</p>}
                             {testRes && (
-                              <p className={cn('text-[11px]', testRes.ok ? 'text-emerald-400' : 'text-rose-400')}>
+                              <p className={cn('text-xs', testRes.ok ? 'text-emerald-400' : 'text-rose-400')}>
                                 {testRes.msg}
                               </p>
                             )}
@@ -1861,29 +2124,61 @@ export default function MusicPage() {
             </div>
           )}
 
-          {/* 歌单/榜单 Hero 头部（类似 Apple Music / Spotify 歌单头图） */}
+          {/* 音乐榜单 / 地区语种 二级横向子分类标签条 */}
+          {!activeQuery && (isRankTab(activeTab) || isRegionTab(activeTab)) && (
+            <section className="flex flex-wrap items-center gap-2">
+              {(isRankTab(activeTab) ? RANK_SUB_TABS : REGION_SUB_TABS).map((sub) => {
+                const active = activeTab === sub;
+                return (
+                  <button
+                    key={sub}
+                    type="button"
+                    onClick={() => {
+                      setActiveTab(sub);
+                      if (isRankTab(sub)) setLastRankTab(sub);
+                      if (isRegionTab(sub)) setLastRegionTab(sub);
+                    }}
+                    className={cn(
+                      'px-3.5 py-1.5 rounded-full text-xs font-medium transition-all',
+                      active
+                        ? 'bg-accent text-on-accent font-semibold shadow-sm'
+                        : 'bg-chip text-muted hover:text-content hover:bg-hover'
+                    )}
+                  >
+                    {CHART_META[sub].label}
+                  </button>
+                );
+              })}
+            </section>
+          )}
+
+          {/* 歌单/榜单 Hero 头部（紧凑精致版） */}
           <section
             className={cn(
-              'relative rounded-2xl border border-line/70 bg-gradient-to-r p-5 sm:p-6 overflow-hidden',
+              'relative rounded-2xl border border-line/70 bg-gradient-to-r p-4 sm:p-5 overflow-hidden',
               activeQuery ? 'from-accent/20 via-surface-raised to-surface-raised' : heroMeta.gradient
             )}
           >
-            <div className="flex flex-col sm:flex-row sm:items-center gap-5">
-              <div className="w-24 h-24 sm:w-32 sm:h-32 rounded-2xl bg-surface-raised border border-white/10 shadow-xl overflow-hidden shrink-0">
+            <div className="flex flex-col sm:flex-row sm:items-center gap-4">
+              <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-2xl bg-surface-raised border border-white/10 shadow-xl overflow-hidden shrink-0">
                 <MusicCoverImg src={heroCover} alt={heroMeta.label} className="w-full h-full object-cover" />
               </div>
 
-              <div className="min-w-0 flex-1 space-y-2">
-                <div className="inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-0.5 rounded-full bg-surface/70 text-accent border border-accent/25">
+              <div className="min-w-0 flex-1 space-y-1.5">
+                <div className="inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-0.5 rounded-full bg-surface/70 text-accent border border-accent/25">
                   {selectedAlbum
                     ? `专辑 · ${selectedAlbum.releaseYear || '精选'}`
                     : selectedArtist
                       ? '歌手主页 · 全部专辑'
                       : activeQuery
                         ? '全网聚合搜索'
-                        : '光影音乐馆'}
+                        : isRankTab(activeTab)
+                          ? '音乐榜单'
+                          : isRegionTab(activeTab)
+                            ? '地区语种'
+                            : '光影音乐馆'}
                 </div>
-                <h1 className="text-2xl sm:text-3xl font-bold text-content truncate">
+                <h1 className="text-xl sm:text-2xl font-bold text-content truncate">
                   {selectedAlbum
                     ? selectedAlbum.name
                     : selectedArtist
@@ -1919,18 +2214,31 @@ export default function MusicPage() {
                       ▶ 播放首支 MV
                     </button>
                   ) : (
-                    <button
-                      type="button"
-                      disabled={tracks.length === 0}
-                      onClick={() => {
-                        const playable = tracks.filter((t) => !t.isRadio);
-                        const list = playable.length > 0 ? playable : tracks;
-                        if (list[0]) playTrack(list[0], list);
-                      }}
-                      className="btn-primary whitespace-nowrap shrink-0 rounded-full px-5 py-2 text-xs font-semibold shadow-md disabled:opacity-40"
-                    >
-                      {selectedAlbum ? '▶ 播放整张专辑' : '▶ 播放全部'}
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        disabled={tracks.length === 0}
+                        onClick={() => {
+                          const playable = tracks.filter((t) => !t.isRadio);
+                          const list = playable.length > 0 ? playable : tracks;
+                          if (list[0]) playTrack(list[0], list);
+                        }}
+                        className="btn-primary whitespace-nowrap shrink-0 rounded-full px-5 py-2 text-xs font-semibold shadow-md disabled:opacity-40"
+                      >
+                        {selectedAlbum ? '▶ 播放整张专辑' : '▶ 播放全部'}
+                      </button>
+                      {!activeQuery && activeTab !== 'favorites' && activeTab !== 'artists' && (
+                        <button
+                          type="button"
+                          disabled={loading}
+                          onClick={() => void loadChart(activeTab, true)}
+                          className="btn-ghost whitespace-nowrap shrink-0 rounded-full border border-line/70 px-4 py-2 text-xs font-medium disabled:opacity-40"
+                          title="忽略缓存，重新拉取最新数据"
+                        >
+                          {loading ? '刷新中…' : activeTab === 'radio' ? '同步电台' : '刷新榜单'}
+                        </button>
+                      )}
+                    </>
                   )}
                   {selectedAlbum && selectedArtist && (
                     <button
@@ -1960,30 +2268,81 @@ export default function MusicPage() {
               <div
                 data-music-hero-dock
                 aria-hidden="true"
-                className="hidden xl:block shrink-0 w-[460px] 2xl:w-[500px] h-[106px]"
+                className="hidden xl:block shrink-0 w-[460px] 2xl:w-[500px] h-[96px]"
               />
             </div>
           </section>
 
-          {/* Audius 流派筛选胶囊 */}
-          {!activeQuery && activeTab === 'audius' && (
-            <section className="flex flex-wrap items-center gap-1.5">
-              <span className="text-xs text-faint mr-1">流派筛选：</span>
-              {AUDIUS_GENRES.map((genre) => (
-                <button
-                  key={genre}
-                  type="button"
-                  onClick={() => setAudiusGenre(genre)}
-                  className={cn(
-                    'px-3 py-1 rounded-full text-xs font-medium transition-colors',
-                    audiusGenre === genre
-                      ? 'bg-accent text-on-accent shadow-sm'
-                      : 'bg-chip text-muted hover:text-content hover:bg-hover'
-                  )}
-                >
-                  {genre}
-                </button>
-              ))}
+          {/* 免费可商用背景音乐与短视频音效分类切换 */}
+          {activeTab === 'materials' && (
+            <section className="rounded-2xl border border-line/70 bg-card/70 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="inline-flex rounded-xl bg-chip p-0.5 border border-line/60 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveQuery('');
+                      setMaterialKind('bgm');
+                      setMaterialCatId(BGM_CATEGORIES[0].id);
+                    }}
+                    className={cn(
+                      'px-3.5 py-1.5 rounded-lg transition-colors font-medium',
+                      materialKind === 'bgm' ? 'bg-accent text-on-accent shadow-sm' : 'text-muted hover:text-content'
+                    )}
+                  >
+                    背景音乐 (BGM)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveQuery('');
+                      setMaterialKind('sfx');
+                      setMaterialCatId(SFX_CATEGORIES[0].id);
+                    }}
+                    className={cn(
+                      'px-3.5 py-1.5 rounded-lg transition-colors font-medium',
+                      materialKind === 'sfx' ? 'bg-accent text-on-accent shadow-sm' : 'text-muted hover:text-content'
+                    )}
+                  >
+                    短视频音效 (SFX)
+                  </button>
+                </div>
+
+                <span className="inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/25">
+                  ✓ 免费可商用 · 免署名（Mixkit Free License）
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(materialKind === 'bgm' ? BGM_CATEGORIES : SFX_CATEGORIES).map((cat) => {
+                  const active = !activeQuery && materialCatId === cat.id;
+                  return (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onClick={() => {
+                        setActiveQuery('');
+                        setMaterialCatId(cat.id);
+                      }}
+                      className={cn(
+                        'px-3 py-1.5 rounded-full text-xs font-medium transition-colors',
+                        active
+                          ? 'bg-accent text-on-accent shadow-sm'
+                          : 'bg-chip text-muted hover:text-content hover:bg-hover'
+                      )}
+                      title={cat.desc}
+                    >
+                      {cat.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {activeQuery && materialTranslated && (
+                <p className="text-xs text-faint">
+                  已自动将中文关键词「{activeQuery}」映射为 <code className="text-accent">{materialTranslated}</code> 进行检索 · 点击任意条目即可试听或下载 MP3
+                </p>
+              )}
             </section>
           )}
 
@@ -2032,7 +2391,7 @@ export default function MusicPage() {
                         <p className="text-xs font-semibold text-content truncate group-hover:text-accent">
                           {al.name}
                         </p>
-                        <p className="text-[11px] text-faint truncate mt-0.5">
+                        <p className="text-xs text-faint truncate mt-0.5">
                           {al.releaseYear || '专辑'}
                           {al.trackCount > 0 ? ` · ${al.trackCount}首` : ''}
                         </p>
@@ -2049,13 +2408,13 @@ export default function MusicPage() {
             <section>
               <h2 className="text-sm font-semibold text-content mb-3">精选推荐</h2>
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3.5">
-                {featuredTop.map((t) => {
+                {featuredTop.map((t, idx) => {
                   const key = trackKey(t);
                   const isCurrent = currentTrack && trackKey(currentTrack) === key;
                   return (
                     <div
                       key={key}
-                      onClick={() => playTrack(t, tracks)}
+                      onClick={() => playTrack(t, tracks, idx)}
                       className={cn(
                         'group rounded-xl border bg-card p-2.5 cursor-pointer transition-all hover:border-accent/50 hover:bg-hover/50',
                         isCurrent ? 'border-accent/70 bg-accent/10' : 'border-line/60'
@@ -2076,7 +2435,7 @@ export default function MusicPage() {
                       <p className={cn('text-xs font-semibold truncate', isCurrent ? 'text-accent' : 'text-content')}>
                         {t.name}
                       </p>
-                      <p className="text-[11px] text-faint truncate mt-0.5">{t.artist}</p>
+                      <p className="text-xs text-faint truncate mt-0.5">{t.artist}</p>
                     </div>
                   );
                 })}
@@ -2103,7 +2462,7 @@ export default function MusicPage() {
                         )}
                       >
                         {feed.name}
-                        <span className="ml-1.5 opacity-70 text-[10px]">{feed.category}</span>
+                        <span className="ml-1.5 opacity-70 text-[11px]">{feed.category}</span>
                       </button>
                       {isCustom && (
                         <button
@@ -2229,6 +2588,9 @@ export default function MusicPage() {
                     <div
                       key={mv.id}
                       onClick={() => void openMvPlayer(mv)}
+                      onMouseEnter={() => {
+                        void fetch(`/api/music/mv?id=${encodeURIComponent(mv.id)}`).catch(() => {});
+                      }}
                       className="group rounded-xl border border-line/60 bg-card overflow-hidden cursor-pointer hover:border-accent/60 hover:bg-hover/40 transition-all"
                     >
                       <div className="relative aspect-video bg-chip overflow-hidden">
@@ -2245,16 +2607,16 @@ export default function MusicPage() {
                           </span>
                         </div>
                         {mv.playCount > 0 && (
-                          <span className="absolute top-2 right-2 text-[10px] px-2 py-0.5 rounded-full bg-black/55 text-white/90 backdrop-blur tabular-nums">
+                          <span className="absolute top-2 right-2 text-[11px] px-2 py-0.5 rounded-full bg-black/55 text-white/90 backdrop-blur tabular-nums">
                             ▶ {formatPlayCount(mv.playCount)}
                           </span>
                         )}
                         {mv.durationMs > 0 && (
-                          <span className="absolute bottom-2 right-2 text-[10px] px-1.5 py-0.5 rounded bg-black/65 text-white/90 tabular-nums">
+                          <span className="absolute bottom-2 right-2 text-[11px] px-1.5 py-0.5 rounded bg-black/65 text-white/90 tabular-nums">
                             {formatMvDuration(mv.durationMs)}
                           </span>
                         )}
-                        <span className="absolute bottom-2 left-2 text-[10px] px-1.5 py-0.5 rounded bg-accent/85 text-on-accent font-medium">
+                        <span className="absolute bottom-2 left-2 text-[11px] px-1.5 py-0.5 rounded bg-accent/85 text-on-accent font-medium">
                           MV
                         </span>
                       </div>
@@ -2274,7 +2636,7 @@ export default function MusicPage() {
                           >
                             {mv.artist}
                           </button>
-                          {mv.briefDesc && <span className="truncate text-[11px] opacity-75">{mv.briefDesc}</span>}
+                          {mv.briefDesc && <span className="truncate text-xs opacity-75">{mv.briefDesc}</span>}
                         </div>
                       </div>
                     </div>
@@ -2310,7 +2672,22 @@ export default function MusicPage() {
               <h2 className="text-sm font-semibold text-content">
                 {activeQuery ? '搜索结果' : '全部曲目'}
               </h2>
-              <span className="text-xs text-faint tabular-nums">{tracks.length} 首</span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={cycleSpectrumStyle}
+                  className={cn(
+                    'inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium border transition-colors',
+                    spectrumStyle !== 'off'
+                      ? 'bg-accent/12 border-accent/40 text-accent hover:bg-accent/20'
+                      : 'bg-chip border-line text-muted hover:text-content'
+                  )}
+                  title="点击切换音乐动效（暖金波浪 / 暖金音柱 / 彩虹音柱 / 经典音响 / 关闭）"
+                >
+                  <span>动效 · {spectrumLabel}</span>
+                </button>
+                <span className="text-xs text-faint tabular-nums">{tracks.length} 首</span>
+              </div>
             </div>
 
             {loading ? (
@@ -2330,13 +2707,18 @@ export default function MusicPage() {
                   return (
                     <div
                       key={key}
-                      onClick={() => playTrack(t, tracks)}
+                      onClick={() => playTrack(t, tracks, idx)}
                       className={cn(
-                        'group flex items-center gap-3 px-4 py-2.5 cursor-pointer transition-colors',
+                        'relative overflow-hidden group flex items-center gap-3 px-4 py-2.5 cursor-pointer transition-colors',
                         isCurrent ? 'bg-accent/10' : 'hover:bg-hover/60'
                       )}
                     >
-                      <div className="w-6 text-center shrink-0 text-xs tabular-nums">
+                      {isCurrent && (
+                        <div className="absolute inset-x-0 bottom-0 h-full pointer-events-none overflow-hidden opacity-25 dark:opacity-30">
+                          <MusicSpectrum playing={playing} bars={56} />
+                        </div>
+                      )}
+                      <div className="relative z-10 w-6 text-center shrink-0 text-xs tabular-nums">
                         {isCurrent ? (
                           <span className="text-accent font-bold">{playing ? '▶' : '❚❚'}</span>
                         ) : (
@@ -2344,11 +2726,11 @@ export default function MusicPage() {
                         )}
                       </div>
 
-                      <div className="w-10 h-10 rounded-lg bg-chip overflow-hidden shrink-0 border border-line/40">
+                      <div className="relative z-10 w-10 h-10 rounded-lg bg-chip overflow-hidden shrink-0 border border-line/40">
                         <MusicCoverImg src={buildCoverProxy(t)} alt={t.name} className="w-full h-full object-cover" />
                       </div>
 
-                      <div className="min-w-0 flex-1">
+                      <div className="relative z-10 min-w-0 flex-1">
                         <div className="flex items-center gap-2 min-w-0">
                           <span
                             className={cn(
@@ -2358,12 +2740,18 @@ export default function MusicPage() {
                           >
                             {t.name}
                           </span>
-                          <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-chip text-faint">
-                            {MUSIC_PLATFORM_LABELS[t.source]}
-                          </span>
-                          {t.isVip && (
-                            <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400">
-                              VIP·洛雪
+                          {activeTab === 'materials' ? (
+                            <span className="shrink-0 text-[11px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400">
+                              免费商用
+                            </span>
+                          ) : activeQuery ? (
+                            <span className="shrink-0 text-[11px] px-1.5 py-0.5 rounded bg-chip text-faint">
+                              {MUSIC_PLATFORM_LABELS[t.source]}
+                            </span>
+                          ) : null}
+                          {t.isVip && activeLxScript && (
+                            <span className="shrink-0 text-[11px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400">
+                              洛雪无损
                             </span>
                           )}
                         </div>
@@ -2388,7 +2776,7 @@ export default function MusicPage() {
                       </div>
 
                       <div
-                        className="shrink-0 flex items-center gap-1"
+                        className="relative z-10 shrink-0 flex items-center gap-1"
                         onClick={(e) => e.stopPropagation()}
                       >
                         <button
@@ -2441,7 +2829,7 @@ export default function MusicPage() {
       {/* 居中高清 MV 影院弹窗（点击背景遮罩或按 Esc 自动缩成悬浮小窗） */}
       {activeMv && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-3 sm:p-6 overscroll-contain"
+          className="fixed top-0 right-0 bottom-0 left-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-3 sm:p-6 overscroll-contain"
           onClick={minimizeMvToFloating}
         >
           <div

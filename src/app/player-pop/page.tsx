@@ -34,7 +34,8 @@ import {
   resolvePlayableMediaUrl,
   shouldDefaultProxyPlayback,
 } from '@/lib/hls-loader';
-import { useAppStore } from '@/lib/store';
+import { hydrateLiveProbeResults, useAppStore } from '@/lib/store';
+import { isSlowSource } from '@/lib/live-channel-filter';
 import { cn } from '@/lib/utils';
 
 const LivePlayer = dynamic(() => import('@/components/live-player').then((m) => m.LivePlayer), {
@@ -100,6 +101,7 @@ function StandaloneLiveWindow() {
 
   useEffect(() => {
     if (typeof window !== 'undefined' && window.innerWidth < 860) setSidebarOpen(false);
+    void hydrateLiveProbeResults();
   }, []);
 
   const pokeHover = useCallback(() => {
@@ -307,7 +309,7 @@ function StandaloneLiveWindow() {
               )}
             >
               <div className="flex items-center gap-1.5 min-w-0">
-                <span className="shrink-0 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-accent text-on-accent">
+                <span className="shrink-0 px-1.5 py-0.5 rounded text-[11px] font-semibold bg-accent text-on-accent">
                   摸鱼小窗
                 </span>
                 <span className="text-xs font-medium text-white truncate">{channel?.name || '直播'}</span>
@@ -317,7 +319,7 @@ function StandaloneLiveWindow() {
                   type="button"
                   onClick={togglePinned}
                   className={cn(
-                    'px-1.5 py-0.5 rounded text-[11px]',
+                    'px-1.5 py-0.5 rounded text-xs',
                     pinned ? 'bg-accent text-on-accent font-medium' : 'bg-white/15 hover:bg-white/25 text-white'
                   )}
                 >
@@ -326,7 +328,7 @@ function StandaloneLiveWindow() {
                 <button
                   type="button"
                   onClick={restoreBig}
-                  className="px-1.5 py-0.5 rounded bg-white/15 hover:bg-accent text-[11px] text-white"
+                  className="px-1.5 py-0.5 rounded bg-white/15 hover:bg-accent text-xs text-white"
                 >
                   恢复大窗
                 </button>
@@ -372,7 +374,7 @@ function StandaloneLiveWindow() {
                       setVisibleLimit(100);
                     }}
                     className={cn(
-                      'px-1.5 py-0.5 rounded text-[10px] transition-colors',
+                      'px-1.5 py-0.5 rounded text-[11px] transition-colors',
                       onlyOk ? 'bg-emerald-500/20 text-emerald-400 font-medium' : 'bg-chip text-muted hover:text-content'
                     )}
                     title="只显示已测通的可用频道"
@@ -383,7 +385,7 @@ function StandaloneLiveWindow() {
                     type="button"
                     disabled={probing}
                     onClick={() => void probeVisibleBatch()}
-                    className="px-1.5 py-0.5 rounded text-[10px] bg-accent/15 text-accent hover:bg-accent/25 disabled:opacity-50"
+                    className="px-1.5 py-0.5 rounded text-[11px] bg-accent/15 text-accent hover:bg-accent/25 disabled:opacity-50"
                     title="测速当前列表前 24 个未测频道"
                   >
                     {probing ? '测速中…' : '测速'}
@@ -406,28 +408,31 @@ function StandaloneLiveWindow() {
               {visibleChannels.map((c) => {
                 const active = c.url === channel?.url;
                 const probe = liveProbeResults[c.url];
+                const slow = isSlowSource(probe) || (probe?.ok && (probe.ms ?? 0) > 2000);
                 const dotCls = !probe
                   ? 'bg-faint/35'
                   : probe.ok
-                    ? (probe.ms ?? 0) > 2000
+                    ? slow
                       ? 'bg-warning-solid'
                       : 'bg-success-solid'
                     : 'bg-danger-solid';
                 const speedCls = !probe
                   ? 'text-faint'
                   : probe.ok
-                    ? (probe.ms ?? 0) > 2000
+                    ? slow
                       ? 'text-warning'
                       : 'text-success'
                     : 'text-danger';
                 const speedText = !probe
                   ? ''
                   : probe.ok
-                    ? typeof probe.ms === 'number'
-                      ? probe.ms >= 1000
-                        ? `${(probe.ms / 1000).toFixed(1)}s`
-                        : `${probe.ms}ms`
-                      : '可用'
+                    ? isSlowSource(probe)
+                      ? '限速'
+                      : typeof probe.ms === 'number'
+                        ? probe.ms >= 1000
+                          ? `${(probe.ms / 1000).toFixed(1)}s`
+                          : `${probe.ms}ms`
+                        : '可用'
                     : probe.timedOut
                       ? '超时'
                       : '失效';
@@ -450,7 +455,7 @@ function StandaloneLiveWindow() {
                       <span className="truncate">{c.name}</span>
                     </span>
                     {speedText && (
-                      <span className={cn('shrink-0 text-[10px] font-mono tabular-nums', speedCls)}>
+                      <span className={cn('shrink-0 text-[11px] font-mono tabular-nums', speedCls)}>
                         {speedText}
                       </span>
                     )}
@@ -462,7 +467,7 @@ function StandaloneLiveWindow() {
                 <button
                   type="button"
                   onClick={() => setVisibleLimit((n) => n + 100)}
-                  className="w-full py-1.5 mt-1 rounded-lg bg-chip hover:bg-hover text-[11px] text-muted hover:text-content transition-colors"
+                  className="w-full py-1.5 mt-1 rounded-lg bg-chip hover:bg-hover text-xs text-muted hover:text-content transition-colors"
                 >
                   加载更多（还有 {filteredChannels.length - visibleLimit} 个）
                 </button>
@@ -612,12 +617,12 @@ function StandaloneShortsWindow() {
         )}
       >
         <div className="flex items-center gap-1.5 min-w-0">
-          <span className="shrink-0 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-accent/20 text-accent">
+          <span className="shrink-0 px-1.5 py-0.5 rounded text-[11px] font-semibold bg-accent/20 text-accent">
             短剧
           </span>
           <span className="text-xs font-semibold text-content truncate">{item?.title || '热门短剧'}</span>
           {episodes.length > 1 && (
-            <span className="shrink-0 text-[10px] text-faint tabular-nums">
+            <span className="shrink-0 text-[11px] text-faint tabular-nums">
               {epIdx + 1}/{episodes.length}
             </span>
           )}
@@ -626,14 +631,14 @@ function StandaloneShortsWindow() {
           <button
             type="button"
             onClick={togglePinned}
-            className={cn('px-1.5 py-0.5 rounded text-[11px]', pinned ? 'bg-accent/20 text-accent font-medium' : 'text-muted hover:text-content hover:bg-hover')}
+            className={cn('px-1.5 py-0.5 rounded text-xs', pinned ? 'bg-accent/20 text-accent font-medium' : 'text-muted hover:text-content hover:bg-hover')}
           >
             {pinned ? '已置顶' : '置顶'}
           </button>
           <button
             type="button"
             onClick={enterMini}
-            className="px-1.5 py-0.5 rounded text-[11px] text-muted hover:text-content hover:bg-hover"
+            className="px-1.5 py-0.5 rounded text-xs text-muted hover:text-content hover:bg-hover"
             title="切换为精简小窗（摸鱼小窗）"
           >
             摸鱼小窗
@@ -669,21 +674,21 @@ function StandaloneShortsWindow() {
               miniHover || paused ? 'opacity-100' : 'opacity-0 pointer-events-none'
             )}
           >
-            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-accent text-on-accent shrink-0">
+            <span className="text-[11px] font-semibold px-1.5 py-0.5 rounded bg-accent text-on-accent shrink-0">
               摸鱼小窗
             </span>
             <div className="flex items-center gap-1 shrink-0">
               <button
                 type="button"
                 onClick={togglePinned}
-                className={cn('px-1.5 py-0.5 rounded text-[10px]', pinned ? 'bg-accent text-on-accent' : 'bg-white/15 text-white')}
+                className={cn('px-1.5 py-0.5 rounded text-[11px]', pinned ? 'bg-accent text-on-accent' : 'bg-white/15 text-white')}
               >
                 {pinned ? '已置顶' : '置顶'}
               </button>
               <button
                 type="button"
                 onClick={restoreBig}
-                className="px-1.5 py-0.5 rounded bg-white/15 hover:bg-accent text-[10px] text-white"
+                className="px-1.5 py-0.5 rounded bg-white/15 hover:bg-accent text-[11px] text-white"
               >
                 大窗
               </button>
@@ -937,7 +942,7 @@ function StandaloneMiniVideo({ channel }: { channel: MiniPlayerMode }) {
         }`}
       >
         <div className="flex items-center gap-1.5 min-w-0">
-          <span className="shrink-0 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-accent/90 text-on-accent">
+          <span className="shrink-0 px-1.5 py-0.5 rounded text-[11px] font-semibold bg-accent/90 text-on-accent">
             {session?.badgeLabel || '摸鱼小窗'}
           </span>
           <span className="text-xs font-medium text-white truncate">
@@ -948,7 +953,7 @@ function StandaloneMiniVideo({ channel }: { channel: MiniPlayerMode }) {
           <button
             type="button"
             onClick={togglePlay}
-            className="px-1.5 py-0.5 rounded bg-white/15 hover:bg-white/25 text-[11px] text-white"
+            className="px-1.5 py-0.5 rounded bg-white/15 hover:bg-white/25 text-xs text-white"
             title={paused ? '播放' : '暂停'}
           >
             {paused ? '▶' : '❚❚'}
@@ -956,7 +961,7 @@ function StandaloneMiniVideo({ channel }: { channel: MiniPlayerMode }) {
           <button
             type="button"
             onClick={toggleMute}
-            className="px-1.5 py-0.5 rounded bg-white/15 hover:bg-white/25 text-[11px] text-white"
+            className="px-1.5 py-0.5 rounded bg-white/15 hover:bg-white/25 text-xs text-white"
             title={muted ? '取消静音' : '静音'}
           >
             {muted ? '🔇' : '🔊'}
@@ -965,7 +970,7 @@ function StandaloneMiniVideo({ channel }: { channel: MiniPlayerMode }) {
             type="button"
             onClick={togglePinned}
             className={cn(
-              'px-1.5 py-0.5 rounded text-[11px]',
+              'px-1.5 py-0.5 rounded text-xs',
               pinned ? 'bg-accent text-on-accent font-medium' : 'bg-white/15 hover:bg-white/25 text-white'
             )}
             title={pinned ? '取消置顶' : '置顶'}
@@ -975,7 +980,7 @@ function StandaloneMiniVideo({ channel }: { channel: MiniPlayerMode }) {
           <button
             type="button"
             onClick={handleExpand}
-            className="px-1.5 py-0.5 rounded bg-white/15 hover:bg-accent text-[11px] text-white"
+            className="px-1.5 py-0.5 rounded bg-white/15 hover:bg-accent text-xs text-white"
             title="恢复大窗"
           >
             恢复

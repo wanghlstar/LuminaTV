@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WORK_DIR="/tmp/lumina-mac-native"
 SRC_APP_DIR="${1:-/Users/nexa/Downloads/LuminaTV-macOS-arm64 (2)}"
 OUT_DMG="${2:-/Users/nexa/Desktop/LuminaTV-macOS-arm64.dmg}"
-VERSION="${3:-1.2.10}"
+VERSION="${3:-1.2.14}"
 
 rm -rf "$WORK_DIR"
 mkdir -p "$WORK_DIR/stage"
@@ -34,6 +34,16 @@ cp "$WORK_DIR/AppIcon.icns" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
 cp "$SRC_APP_DIR/runtime/node-mac-arm64" "$APP_BUNDLE/Contents/Resources/runtime/node"
 chmod +x "$APP_BUNDLE/Contents/Resources/runtime/node" "$APP_BUNDLE/Contents/MacOS/LuminaTV"
 cp -R "$SRC_APP_DIR/app" "$APP_BUNDLE/Contents/Resources/app"
+PREPARE_ENV_SCRIPT=""
+for cand in "$SCRIPT_DIR/../../scripts/prepare-package-env.mjs" "$SCRIPT_DIR/prepare-package-env.mjs"; do
+  if [ -f "$cand" ]; then
+    PREPARE_ENV_SCRIPT="$cand"
+    break
+  fi
+done
+if [ -n "$PREPARE_ENV_SCRIPT" ]; then
+  "$APP_BUNDLE/Contents/Resources/runtime/node" "$PREPARE_ENV_SCRIPT" "$APP_BUNDLE/Contents/Resources/app"
+fi
 printf "%s" "${VERSION}" > "$APP_BUNDLE/Contents/Resources/app/lumina-version.txt"
 
 cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
@@ -104,7 +114,7 @@ cat > "$WORK_DIR/stage/首次安装说明.txt" <<'README_EOF'
     解除下载隔离属性后应用会自动启动，以后直接双击图标即可正常使用。
 
 【三、常用说明】
-  • 观影零门槛：打开即看，无需登录；点击右上角 ⚙️「设置」默认管理密码为 123456（可在设置中修改）。
+  • 观影零门槛：打开即看，无需登录；点击右上角 ⚙️「设置」会显示本机随机生成的初始密码（可在设置中修改）。
   • 菜单栏托盘：运行后屏幕右上角菜单栏会出现光影图标，支持局域网共享、开机自启、关闭行为设置。
   • 项目主页：https://github.com/bytesmiracle/LuminaTV
 README_EOF

@@ -8,6 +8,7 @@ import { prefersTouchPointer } from '@/lib/touch-pointer';
 import { ART_DEFAULT_CONTROL_HIDE_MS, TOUCH_CONTROL_HIDE_MS } from '@/lib/control-hide';
 import { attachVolumeBoost, type VolumeBoostHandle } from '@/lib/volume-boost';
 import { shouldDefaultProxyPlayback } from '@/lib/hls-loader';
+import { useAppStore } from '@/lib/store';
 
 /**
  * 直播播放器：与点播 player-shell 完全独立。
@@ -28,19 +29,43 @@ export function isFlvUrl(url: string): boolean {
   return /\.flv(\?|$)/i.test(url);
 }
 
-/** 浏览器原生可播的直链容器（非 HLS/FLV） */
+/** 常见 HTTP-MPEGTS 裸流特征（/rtp/、/udp/、.ts 直链，排除 .m3u8） */
+export function isMpegTsUrl(url: string): boolean {
+  if (/\.m3u8(\?|$)/i.test(url)) return false;
+  return /\/(?:rtp|udp)\/|\.ts(\?|$)/i.test(url);
+}
+
+/** 浏览器原生可播的直链容器（非 HLS/FLV/MPEG-TS） */
 const NATIVE_MEDIA_RE = /\.(mp4|m4v|webm|ogv|ogg|mov)(\?|$)/i;
 
-type Engine = 'hls' | 'flv' | 'native';
+type Engine = 'hls' | 'flv' | 'mpegts' | 'native';
 
 function engineOf(url: string): Engine {
   if (isFlvUrl(url)) return 'flv';
+  if (isMpegTsUrl(url)) return 'mpegts';
   if (NATIVE_MEDIA_RE.test(url)) return 'native';
   return 'hls';
 }
 
+function stripUrlRemark(raw: string): string {
+  const idx = raw.indexOf('$');
+  return idx > 0 ? raw.slice(0, idx).trim() : raw;
+}
+
+function toAbsoluteUrl(path: string): string {
+  if (/^https?:\/\//i.test(path)) return path;
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    return `${window.location.origin}${path}`;
+  }
+  return path;
+}
+
 function proxyUrl(url: string): string {
-  return STREAM_PROXY_BASE + encodeURIComponent(url);
+  return STREAM_PROXY_BASE + encodeURIComponent(stripUrlRemark(url));
+}
+
+function transcodeUrl(url: string, mode: 'audio' | 'full'): string {
+  return `/api/live/transcode?url=${encodeURIComponent(stripUrlRemark(url))}&mode=${mode}`;
 }
 
 interface LivePlayerProps {
@@ -64,6 +89,24 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
   const [error, setError] = useState('');
   const [hint, setHint] = useState('');
   const [loading, setLoading] = useState(true);
+  const [ffmpegInstalled, setFfmpegInstalled] = useState<boolean | null>(null);
+  const ffmpegInstalledRef = useRef<boolean | null>(null);
+  ffmpegInstalledRef.current = ffmpegInstalled;
+  const [installingFfmpeg, setInstallingFfmpeg] = useState(false);
+
+  useEffect(() => {
+    if (process.env.NEXT_PUBLIC_ANDROID_EXPORT === '1') return;
+    let cancelled = false;
+    fetch('/api/live/transcode?status=1')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { installed?: boolean } | null) => {
+        if (!cancelled && d && typeof d.installed === 'boolean') setFfmpegInstalled(d.installed);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   // 手动重试计数：变化时重建整个播放器实例（比 location.reload() 轻得多）
   const [retryNonce, setRetryNonce] = useState(0);
   // 起播前的品牌占位图（与点播 player-shell 共用 /player-poster.png），实际开始播放后隐藏
@@ -207,18 +250,34 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
       cleanupEngines();
       let liveNetRetryCount = 0;
       let mediaRecoverCount = 0;
+      // 若普通 HLS 8 秒仍未出画且本机有 ffmpeg，自动用实时转码抢救一次（覆盖未测活或 PMT 靠后的广电编码流）
+      if (stage === 'proxy' && allowOppositeFallback) {
+        nativeFallbackTimer = setTimeout(() => {
+          if (playbackStarted || disposed || destroyed) return;
+          if (ffmpegInstalledRef.current) {
+            showHint('起播较慢，切换本地实时转码抢救...');
+            void setupMpegts(video, transcodeUrl(url, 'full'), 'flv', false, false);
+          }
+        }, 8000);
+      }
       const hlsConfig: Partial<HlsConfig> = {
         debug: false,
         enableWorker: true,
-        liveSyncDurationCount: 3,
+        startFragPrefetch: true,
+        liveSyncDurationCount: 2,
+        liveMaxLatencyDurationCount: 6,
         lowLatencyMode: false,
-        backBufferLength: 30,
-        maxBufferLength: 20,
-        maxMaxBufferLength: 40,
+        backBufferLength: 15,
+        maxBufferLength: 12,
+        maxMaxBufferLength: 24,
+        manifestLoadingTimeOut: 8000,
         manifestLoadingMaxRetry: 2,
-        manifestLoadingRetryDelay: 1000,
-        fragLoadingMaxRetry: 4,
-        fragLoadingRetryDelay: 800,
+        manifestLoadingRetryDelay: 500,
+        levelLoadingTimeOut: 8000,
+        levelLoadingMaxRetry: 2,
+        fragLoadingTimeOut: 15000,
+        fragLoadingMaxRetry: 3,
+        fragLoadingRetryDelay: 600,
       };
       const hls = new Hls(hlsConfig);
       hlsRef.current = hls;
@@ -313,9 +372,14 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
               return;
             }
           }
-          // HLS 直连与代理均失败：可能是"无 .m3u8 后缀但内容是 MP4"的源，回退原生播放
-          showHint('HLS 解析失败，尝试原生播放...');
-          setupNative(video, url, true, `直播流加载失败${codeHint}，可能该频道已失效，请尝试其他频道`);
+          // 仅对“无 .m3u8 后缀”的地址尝试 MPEG-TS / 原生兜底（覆盖 /rtp/、/udp/、live.php 裸流）；
+          // 明确为 .m3u8 的地址不再误切 mpegts.js 或 Chromium 原生 <video>
+          if (!/\.m3u8(\?|$)/i.test(url)) {
+            showHint('HLS 解析失败，切换 MPEG-TS 引擎...');
+            void setupMpegts(video, proxyUrl(url), 'mpegts', true, true, `直播流加载失败${codeHint}，可能该频道已失效，请尝试其他频道`);
+            return;
+          }
+          setError(`直播流加载失败${codeHint}，该源可能较慢或已失效，请点右侧「下台」切换其他线路`);
           return;
         }
         if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
@@ -330,10 +394,13 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
       });
     };
 
-    const setupFlv = async (
+    const setupMpegts = async (
       video: HTMLVideoElement,
       mediaUrl: string,
-      allowProxyFallback: boolean
+      streamType: 'flv' | 'mpegts',
+      allowProxyFallback: boolean,
+      fallbackToNative = false,
+      failMessage?: string
     ) => {
       cleanupEngines();
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -341,27 +408,51 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
       try {
         Mpegts = (await import('mpegts.js')).default;
       } catch {
-        setError('FLV 播放模块加载失败，请检查网络后重试');
+        if (fallbackToNative) {
+          setupNative(video, proxyUrl(url), true, failMessage);
+          return;
+        }
+        setError('直播流播放模块加载失败，请检查网络后重试');
         return;
       }
       if (disposed || destroyed) return;
       if (!Mpegts.getFeatureList().mseLivePlayback) {
-        setError('当前浏览器不支持 FLV 直播播放');
+        if (fallbackToNative) {
+          setupNative(video, proxyUrl(url), true, failMessage);
+          return;
+        }
+        setError('当前浏览器不支持该直播流格式播放');
         return;
       }
+      const isTranscodeFlv = mediaUrl.startsWith('/api/live/transcode');
+      // mpegts.js 在 enableWorker=true 时以 blob: Worker 发起 fetch，必须传含 origin 的绝对 URL，
+      // 否则 WorkerGlobalScope.fetch('/api/...') 会直接报 Failed to parse URL -> NetworkError
+      const absoluteMediaUrl = toAbsoluteUrl(mediaUrl);
       const player = Mpegts.createPlayer(
         {
-          type: 'flv',
+          type: streamType,
           isLive: true,
-          url: mediaUrl,
+          url: absoluteMediaUrl,
         },
-        {
-          enableWorker: false,
-          enableStashBuffer: false,
-          stashInitialSize: 128,
-          liveBufferLatencyChasing: true,
-          lazyLoad: false,
-        }
+        isTranscodeFlv
+          ? {
+              // 经 ffmpeg 转封装的上游多为 5s HLS 切片，启用平滑缓冲并关闭激进追帧，彻底消除一顿一顿卡顿
+              enableWorker: true,
+              enableStashBuffer: true,
+              stashInitialSize: 384,
+              liveBufferLatencyChasing: false,
+              lazyLoad: false,
+              autoCleanupSourceBuffer: true,
+              autoCleanupMaxBackwardDuration: 20,
+              autoCleanupMinBackwardDuration: 10,
+            }
+          : {
+              enableWorker: false,
+              enableStashBuffer: false,
+              stashInitialSize: 128,
+              liveBufferLatencyChasing: true,
+              lazyLoad: false,
+            }
       );
       mpegtsRef.current = player;
       player.attachMediaElement(video);
@@ -371,14 +462,19 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
         if (!playbackStarted && allowProxyFallback) {
           if (!mediaUrl.startsWith(STREAM_PROXY_PREFIX)) {
             showHint('直连失败，改用代理重试...');
-            void setupFlv(video, proxyUrl(url), false);
+            void setupMpegts(video, proxyUrl(url), streamType, false, fallbackToNative, failMessage);
             return;
           }
           showHint('代理失败，尝试直连重试...');
-          void setupFlv(video, url, false);
+          void setupMpegts(video, url, streamType, false, fallbackToNative, failMessage);
           return;
         }
-        setError(`直播流加载失败（${errType}），请尝试其他频道`);
+        if (!playbackStarted && fallbackToNative) {
+          showHint('切换原生播放器重试...');
+          setupNative(video, proxyUrl(url), false, failMessage);
+          return;
+        }
+        setError(failMessage || `直播流加载失败（${errType}），请尝试其他频道`);
       });
       player.play().catch(() => {});
     };
@@ -418,7 +514,7 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
       container: containerRef.current,
       url,
       // 原生容器统一用 'mp4'（仅用于选择处理函数，实际容器由浏览器嗅探）
-      type: engine === 'flv' ? 'flv' : engine === 'native' ? 'mp4' : 'm3u8',
+      type: engine === 'flv' ? 'flv' : engine === 'mpegts' ? 'mpegts' : engine === 'native' ? 'mp4' : 'm3u8',
       volume: 0.9,
       autoplay: true,
       // —— 直播态：关闭点播专属能力 ——
@@ -441,10 +537,21 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
       moreVideoAttr: { playsInline: true },
       customType: {
         m3u8: (video: HTMLVideoElement) => {
-          const preferProxy = shouldDefaultProxyPlayback();
+          // 若测活已识别为广电编码（MPEG-2 / AVS+ / MP2 / AC-3）且服务端可用 ffmpeg，
+          // 直接走本地实时转封装/轻转码 HTTP-FLV 流，秒开出画
+          const probedCodec = useAppStore.getState().liveProbeResults[url]?.codec;
+          if (probedCodec === 'transcode:audio' || probedCodec === 'transcode:full') {
+            const mode = probedCodec === 'transcode:audio' ? 'audio' : 'full';
+            showHint(mode === 'audio' ? '原画直通 · 音轨实时转码播放...' : '广电编码 · 本地实时转码播放...');
+            void setupMpegts(video, transcodeUrl(url, mode), 'flv', false, false);
+            return;
+          }
+          // 绝大多数 IPTV 直播源无浏览器 CORS 头且需携带 Referer / 重写分片路径；
+          // 除 Android 静态导出外，默认优先走本机服务端代理（环回 <1ms 延迟，与测活出口一致，彻底消除绿点转圈）；
+          const preferProxy = process.env.NEXT_PUBLIC_ANDROID_EXPORT !== '1' || shouldDefaultProxyPlayback();
           const startLiveUrl = preferProxy ? proxyUrl(url) : url;
           // macOS WKWebView / Safari 优先使用原生 AVFoundation HLS 硬件解码（完美支持 H.265/HEVC/AC-3/MPEG-TS），
-          // 5 秒直连无响应自动切服务端代理，原生失败再兜底 hls.js；局域网设备默认直接走服务器代理拉流
+          // 无响应自动切对侧通道，原生失败再兜底 hls.js
           const isAppleNativeHls =
             Boolean(video.canPlayType('application/vnd.apple.mpegurl')) &&
             !/Chrome|Chromium|Edg/i.test(navigator.userAgent);
@@ -455,11 +562,18 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
           }
         },
         flv: (video: HTMLVideoElement) => {
-          const startFlvUrl = shouldDefaultProxyPlayback() ? proxyUrl(url) : url;
-          void setupFlv(video, startFlvUrl, true);
+          const preferProxy = process.env.NEXT_PUBLIC_ANDROID_EXPORT !== '1' || shouldDefaultProxyPlayback();
+          const startFlvUrl = preferProxy ? proxyUrl(url) : url;
+          void setupMpegts(video, startFlvUrl, 'flv', true, false);
+        },
+        mpegts: (video: HTMLVideoElement) => {
+          const preferProxy = process.env.NEXT_PUBLIC_ANDROID_EXPORT !== '1' || shouldDefaultProxyPlayback();
+          const startTsUrl = preferProxy ? proxyUrl(url) : url;
+          void setupMpegts(video, startTsUrl, 'mpegts', true, true);
         },
         mp4: (video: HTMLVideoElement) => {
-          const startMp4Url = shouldDefaultProxyPlayback() ? proxyUrl(url) : url;
+          const preferProxy = process.env.NEXT_PUBLIC_ANDROID_EXPORT !== '1' || shouldDefaultProxyPlayback();
+          const startMp4Url = preferProxy ? proxyUrl(url) : url;
           setupNative(video, startMp4Url, true);
         },
       },
@@ -552,7 +666,7 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
       {!error && (
         <div className="absolute top-3 right-3 flex items-center gap-1.5 bg-black/60 px-2 py-1 rounded-full pointer-events-none">
           <span className="live-dot" />
-          <span className="text-[10px] font-semibold text-white tracking-wider">LIVE</span>
+          <span className="text-[11px] font-semibold text-white tracking-wider">LIVE</span>
         </div>
       )}
       {/* 换台 OSD：频道名（全屏内同样可见） */}
@@ -567,19 +681,46 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
         </div>
       )}
       {error && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/80">
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2.5 bg-black/80">
           <p className="text-danger text-sm px-4 text-center">{error}</p>
-          <button
-            className="btn-ghost text-xs !bg-white/10 !text-white !border-white/20"
-            onClick={() => {
-              // 重建播放器实例即可，无需整页刷新
-              setError('');
-              setHint('');
-              setRetryNonce((n) => n + 1);
-            }}
-          >
-            重新加载
-          </button>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <button
+              className="btn-ghost text-xs !bg-white/10 !text-white !border-white/20"
+              onClick={() => {
+                // 重建播放器实例即可，无需整页刷新
+                setError('');
+                setHint('');
+                setRetryNonce((n) => n + 1);
+              }}
+            >
+              重新加载
+            </button>
+            {ffmpegInstalled === false && (
+              <button
+                type="button"
+                disabled={installingFfmpeg}
+                className="btn-primary text-xs px-3.5 py-1.5 disabled:opacity-50"
+                onClick={async () => {
+                  setInstallingFfmpeg(true);
+                  try {
+                    const res = await fetch('/api/live/transcode', { method: 'POST' });
+                    const data = (await res.json()) as { installed?: boolean; error?: string };
+                    if (!res.ok || !data.installed) throw new Error(data.error || '安装失败');
+                    setFfmpegInstalled(true);
+                    setError('');
+                    setHint('');
+                    setRetryNonce((n) => n + 1);
+                  } catch (e) {
+                    setError(e instanceof Error ? e.message : '解码器安装失败');
+                  } finally {
+                    setInstallingFfmpeg(false);
+                  }
+                }}
+              >
+                {installingFfmpeg ? '正在安装解码器…' : '⚡ 一键安装广电解码器并重试'}
+              </button>
+            )}
+          </div>
         </div>
       )}
       {hint && (

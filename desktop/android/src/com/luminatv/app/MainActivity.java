@@ -37,6 +37,7 @@ import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -85,6 +86,7 @@ public class MainActivity extends Activity {
     private WebView webView;
     private View customFullscreenView;
     private View diagOverlay;
+    private View splashOverlay;
     private WebChromeClient.CustomViewCallback customViewCallback;
     private LuminaLocalServer localServer;
     private int localPort = 28619;
@@ -118,12 +120,16 @@ public class MainActivity extends Activity {
 
         webView = new WebView(this);
         webView.setBackgroundColor(Color.parseColor("#0c0c0f"));
+        webView.setFocusable(true);
+        webView.setFocusableInTouchMode(true);
         rootContainer.addView(webView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
         ));
 
+        showSplashOverlay();
         configureWebView();
+        webView.requestFocus();
 
         // 覆盖升级 APK 时自动清理旧版 WebView 磁盘缓存与历史，杜绝旧 index.html 引用旧 chunk 哈希导致 ChunkLoadError
         SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
@@ -165,8 +171,9 @@ public class MainActivity extends Activity {
         ws.setUseWideViewPort(true);
         ws.setLoadWithOverviewMode(true);
         ws.setAllowFileAccess(true);
-        // 本地网关资源均在内存中（<1ms），禁用磁盘缓存避免升级后残留旧 chunk 哈希
-        ws.setCacheMode(WebSettings.LOAD_NO_CACHE);
+        // 允许海报图片使用磁盘缓存（大幅提升 TV 滑动流畅度）；APK 升级时 onCreate 已清缓存，index.html 服务端也带 no-store
+        ws.setCacheMode(WebSettings.LOAD_DEFAULT);
+        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
 
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true);
@@ -234,7 +241,14 @@ public class MainActivity extends Activity {
                 if (!inHub) {
                     injectTvAndTouchEnhancements();
                     scheduleBootWatchdog();
+                    webView.postDelayed(new Runnable() {
+                        @Override
+                        public void run() {
+                            hideSplashOverlay();
+                        }
+                    }, 450L);
                 } else {
+                    hideSplashOverlay();
                     hideDiagOverlay();
                 }
             }
@@ -479,6 +493,55 @@ public class MainActivity extends Activity {
         runOnUiThread(() -> webView.loadUrl(clean));
     }
 
+    private int dp(int v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
+    }
+
+    private void showSplashOverlay() {
+        if (splashOverlay != null) return;
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER);
+        box.setBackgroundColor(Color.parseColor("#0c0b0e"));
+
+        TextView title = new TextView(this);
+        title.setText("光影 · LuminaTV");
+        title.setTextColor(Color.parseColor("#f5f2ed"));
+        title.setTextSize(26);
+        title.setGravity(Gravity.CENTER);
+        box.addView(title);
+
+        ProgressBar pb = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        pb.setIndeterminate(true);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            pb.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(Color.parseColor("#f59e0b")));
+        }
+        LinearLayout.LayoutParams pblp = new LinearLayout.LayoutParams(dp(220), dp(10));
+        pblp.topMargin = dp(20);
+        box.addView(pb, pblp);
+
+        TextView sub = new TextView(this);
+        sub.setText("正在启动本地服务与界面，请稍候...");
+        sub.setTextColor(Color.parseColor("#a8a29e"));
+        sub.setTextSize(14);
+        sub.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams sublp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        sublp.topMargin = dp(12);
+        box.addView(sub, sublp);
+
+        splashOverlay = box;
+        rootContainer.addView(splashOverlay, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    private void hideSplashOverlay() {
+        if (splashOverlay != null) {
+            rootContainer.removeView(splashOverlay);
+            splashOverlay = null;
+        }
+    }
+
     private void injectTvAndTouchEnhancements() {
         // 仅在 Android TV 遥控器（D-pad）模式下注入高亮焦点环，避免手机/平板触屏输入出现多余外边框；
         // 且使用 :focus-visible 并避开输入框，防止搜片框产生双层黄框错位。
@@ -486,14 +549,8 @@ public class MainActivity extends Activity {
                 + "if(window.__luminaAndroidInit) return;"
                 + "window.__luminaAndroidInit=true;"
                 + (isTvDevice
-                ? "window.__luminaTv=true;try{window.dispatchEvent(new Event('popstate'));}catch(_){}"
-                + "var st=document.createElement('style');"
-                + "st.textContent='button:focus-visible,a:focus-visible,[tabindex]:focus-visible{outline:none !important;box-shadow:inset 0 0 0 2px #f59e0b !important;}';"
-                + "document.head.appendChild(st);"
+                ? "window.__luminaTv=true;try{window.dispatchEvent(new Event('lumina:tv-mode-change'));window.dispatchEvent(new Event('popstate'));}catch(_){}"
                 : "")
-                + "document.addEventListener('focusin',function(e){"
-                + "  try{if(e.target && e.target.scrollIntoView){e.target.scrollIntoView({block:'nearest',inline:'nearest',behavior:'smooth'});}}catch(_){}"
-                + "},true);"
                 + "})();";
         webView.evaluateJavascript(js, null);
     }
@@ -501,6 +558,26 @@ public class MainActivity extends Activity {
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         int code = event.getKeyCode();
+        // Android TV 遥控器方向键 + OK 确认键统一由原生层拦截并直接派发给前端空间导航，
+        // 避免 Android WebView 自带的残缺焦点引擎抢占按键导致方向错乱、卡顿或失焦
+        if (isTvDevice && !inHub && customFullscreenView == null && diagOverlay == null) {
+            String jsKey = null;
+            if (code == KeyEvent.KEYCODE_DPAD_UP) jsKey = "ArrowUp";
+            else if (code == KeyEvent.KEYCODE_DPAD_DOWN) jsKey = "ArrowDown";
+            else if (code == KeyEvent.KEYCODE_DPAD_LEFT) jsKey = "ArrowLeft";
+            else if (code == KeyEvent.KEYCODE_DPAD_RIGHT) jsKey = "ArrowRight";
+            else if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER) jsKey = "Enter";
+            if (jsKey != null) {
+                if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                    final String k = jsKey;
+                    webView.evaluateJavascript(
+                            "window.dispatchEvent(new KeyboardEvent('keydown',{key:'" + k + "',code:'" + k + "',bubbles:true,cancelable:true}));",
+                            null
+                    );
+                }
+                return true;
+            }
+        }
         // 老旧电视 WebView（Chromium 66~83）常把遥控器 OK 键（DPAD_CENTER）识别为 Unidentified 而非 Enter，统一转为 ENTER
         if (code == KeyEvent.KEYCODE_DPAD_CENTER && !inHub && diagOverlay == null) {
             KeyEvent mapped = new KeyEvent(

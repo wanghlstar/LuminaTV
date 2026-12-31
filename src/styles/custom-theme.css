@@ -143,6 +143,34 @@ header.sticky {
 html[data-tv='1'] body {
   padding-left: 11rem;
   font-size: 16px;
+  /* 关闭 fixed 渐变背景与实时毛玻璃：老电视 GPU 上可提升 5~10 倍滑动帧率 */
+  background: #0c0b0e !important;
+  background-image: none !important;
+  background-attachment: scroll !important;
+  color: #f5f2ed !important;
+}
+
+/* TV 全屏播放页（/watch/、/player-pop/）隐藏左侧导航栏时同步清零左侧留白 */
+html[data-tv='1'][data-tv-full='1'] body {
+  padding-left: 0 !important;
+}
+
+html[data-tv='1'] *,
+html[data-tv='1'] *::before,
+html[data-tv='1'] *::after {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* 彻底清除 Android TV 旧 WebView 原生 <button> 白底外观，杜绝白底白字看不见分类 */
+html[data-tv='1'] button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+html[data-tv='1'] button:not([class*='bg-']) {
+  background-color: #1e1b26;
+  color: #f5f2ed;
 }
 
 /* TV 模式隐藏冗余的 PC 顶部导航栏、桌面端重复频道栏、移动端重复入口条、页脚与可拖拽音乐浮条（<audio> 仍在后台正常发声） */
@@ -155,7 +183,9 @@ html[data-tv='1'] [data-music-float-bar='1'] {
 }
 
 html[data-tv='1'] .card {
-  border-radius: 0.9rem;
+  border-radius: 0.75rem;
+  box-shadow: none !important;
+  transition: none !important;
 }
 
 html[data-tv='1'] .card .text-xs {
@@ -163,7 +193,8 @@ html[data-tv='1'] .card .text-xs {
   line-height: 1.35;
 }
 
-/* TV 模式全站统一内描边聚焦态：永不超出容器边界、永不被 overflow 裁切、永不触发滚动条 */
+/* TV 模式全站统一高对比金色内描边聚焦态（显式 data-tv-focused 属性驱动，不依赖老 WebView 易丢的 :focus 伪类） */
+html[data-tv='1'] [data-tv-focused='1'],
 html[data-tv='1'] button:focus,
 html[data-tv='1'] button:focus-visible,
 html[data-tv='1'] a:focus,
@@ -174,28 +205,42 @@ html[data-tv='1'] [tabindex]:focus-visible {
   outline: none !important;
   outline-offset: 0 !important;
   transform: none !important;
-  box-shadow: inset 0 0 0 2px rgb(var(--c-accent)) !important;
+  box-shadow:
+    inset 0 0 0 3px #fbbf24,
+    0 0 0 2px rgba(251, 191, 36, 0.55) !important;
+}
+
+/* 左侧导航与普通按钮获得 TV 焦点时叠加柔和金底，3 米外一眼锁定光标位置 */
+html[data-tv='1'] [data-tv-rail='1'] [data-tv-focused='1']:not([data-tv-rail-active='1']) {
+  background-color: rgba(245, 158, 11, 0.24) !important;
+  border-color: #fbbf24 !important;
+  color: #ffffff !important;
 }
 
 /* 全站所有金色/黄色背景按钮（bg-accent / btn-primary / 激活态标签）获得焦点时，统一改用高对比白色+暗线双层内描边，绝不与黄底融为一体 */
+html[data-tv='1'] .bg-accent[data-tv-focused='1'],
 html[data-tv='1'] .bg-accent:focus,
 html[data-tv='1'] .bg-accent:focus-visible,
+html[data-tv='1'] .btn-primary[data-tv-focused='1'],
 html[data-tv='1'] .btn-primary:focus,
 html[data-tv='1'] .btn-primary:focus-visible,
+html[data-tv='1'] [data-tv-rail-active='1'][data-tv-focused='1'],
 html[data-tv='1'] [data-tv-rail-active='1']:focus,
 html[data-tv='1'] [data-tv-rail-active='1']:focus-visible {
   box-shadow:
-    inset 0 0 0 2.5px rgba(255, 255, 255, 0.96),
-    inset 0 0 0 4.5px rgba(11, 14, 20, 0.55) !important;
+    inset 0 0 0 3px rgba(255, 255, 255, 0.98),
+    inset 0 0 0 5px rgba(11, 14, 20, 0.65) !important;
 }
 
 /* 海报/视频卡片（内部有 <img> 覆盖背景）：用 ::after 内框层叠在图片最上方，四边完整无裁切 */
+html[data-tv='1'] .card[data-tv-focused='1'],
 html[data-tv='1'] .card:focus,
 html[data-tv='1'] .card:focus-visible {
   position: relative;
   z-index: 10;
 }
 
+html[data-tv='1'] .card[data-tv-focused='1']::after,
 html[data-tv='1'] .card:focus::after,
 html[data-tv='1'] .card:focus-visible::after {
   content: '';
@@ -216,6 +261,38 @@ html[data-tv='1'] .grid.xl\:grid-cols-7 {
   gap: 1rem !important;
 }
 
+/* 老旧 Android TV WebView（Chromium < 87）不支持 CSS logical shorthand `inset: 0`，
+ * 导致全站 fixed inset-0（全屏播放器、详情弹窗、抽屉）与 absolute inset-0（海报遮罩）高度塌陷为 0！
+ * 统一回退到物理方向属性 top/right/bottom/left。 */
+@supports not (inset: 0) {
+  .inset-0 {
+    top: 0 !important;
+    right: 0 !important;
+    bottom: 0 !important;
+    left: 0 !important;
+  }
+  .inset-x-0 {
+    left: 0 !important;
+    right: 0 !important;
+  }
+  .inset-y-0 {
+    top: 0 !important;
+    bottom: 0 !important;
+  }
+  .inset-x-1\.5 {
+    left: 0.375rem !important;
+    right: 0.375rem !important;
+  }
+  .inset-x-2 {
+    left: 0.5rem !important;
+    right: 0.5rem !important;
+  }
+  .inset-x-4 {
+    left: 1rem !important;
+    right: 1rem !important;
+  }
+}
+
 /* 老旧 Android TV WebView（Chromium 66~87）不支持 CSS aspect-ratio，回退经典 padding-top 撑开海报与视频比例 */
 @supports not (aspect-ratio: 1 / 1) {
   .aspect-\[2\/3\] {
@@ -225,6 +302,32 @@ html[data-tv='1'] .grid.xl\:grid-cols-7 {
   }
   .aspect-\[2\/3\] > img,
   .aspect-\[2\/3\] > div:first-child {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+  }
+  .aspect-\[3\/4\] {
+    position: relative;
+    height: 0 !important;
+    padding-top: 133.33% !important;
+  }
+  .aspect-\[3\/4\] > img,
+  .aspect-\[3\/4\] > div:first-child {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+  }
+  .aspect-\[16\/10\] {
+    position: relative;
+    height: 0 !important;
+    padding-top: 62.5% !important;
+  }
+  .aspect-\[16\/10\] > img,
+  .aspect-\[16\/10\] > div:first-child {
     position: absolute;
     top: 0;
     left: 0;
@@ -255,5 +358,51 @@ html[data-tv='1'] .grid.xl\:grid-cols-7 {
     height: 0 !important;
     padding-top: 100% !important;
   }
+  .aspect-square > img,
+  .aspect-square > div:first-child {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+  }
 }
+
+/* 老旧 Android TV WebView（Chromium < 84）不支持 Flexbox gap，
+ * 由 layout.tsx 启动脚本实测 row-gap 探测后挂上 data-no-flex-gap="1"，
+ * 全站自动回退为 margin 间距，彻底消除按钮/筛选标签/工具栏粘连。 */
+html[data-no-flex-gap='1'] .flex:not(.flex-col):not(.flex-wrap).gap-1 > * + *,
+html[data-no-flex-gap='1'] .inline-flex:not(.flex-col):not(.flex-wrap).gap-1 > * + * { margin-left: 0.25rem; }
+html[data-no-flex-gap='1'] .flex:not(.flex-col):not(.flex-wrap).gap-1\.5 > * + *,
+html[data-no-flex-gap='1'] .inline-flex:not(.flex-col):not(.flex-wrap).gap-1\.5 > * + * { margin-left: 0.375rem; }
+html[data-no-flex-gap='1'] .flex:not(.flex-col):not(.flex-wrap).gap-2 > * + *,
+html[data-no-flex-gap='1'] .inline-flex:not(.flex-col):not(.flex-wrap).gap-2 > * + * { margin-left: 0.5rem; }
+html[data-no-flex-gap='1'] .flex:not(.flex-col):not(.flex-wrap).gap-2\.5 > * + *,
+html[data-no-flex-gap='1'] .inline-flex:not(.flex-col):not(.flex-wrap).gap-2\.5 > * + * { margin-left: 0.625rem; }
+html[data-no-flex-gap='1'] .flex:not(.flex-col):not(.flex-wrap).gap-3 > * + *,
+html[data-no-flex-gap='1'] .inline-flex:not(.flex-col):not(.flex-wrap).gap-3 > * + * { margin-left: 0.75rem; }
+html[data-no-flex-gap='1'] .flex:not(.flex-col):not(.flex-wrap).gap-3\.5 > * + *,
+html[data-no-flex-gap='1'] .inline-flex:not(.flex-col):not(.flex-wrap).gap-3\.5 > * + * { margin-left: 0.875rem; }
+html[data-no-flex-gap='1'] .flex:not(.flex-col):not(.flex-wrap).gap-4 > * + *,
+html[data-no-flex-gap='1'] .inline-flex:not(.flex-col):not(.flex-wrap).gap-4 > * + * { margin-left: 1rem; }
+html[data-no-flex-gap='1'] .flex:not(.flex-col):not(.flex-wrap).gap-5 > * + *,
+html[data-no-flex-gap='1'] .inline-flex:not(.flex-col):not(.flex-wrap).gap-5 > * + * { margin-left: 1.25rem; }
+html[data-no-flex-gap='1'] .flex:not(.flex-col):not(.flex-wrap).gap-6 > * + *,
+html[data-no-flex-gap='1'] .inline-flex:not(.flex-col):not(.flex-wrap).gap-6 > * + * { margin-left: 1.5rem; }
+
+html[data-no-flex-gap='1'] .flex.flex-col.gap-1 > * + * { margin-top: 0.25rem; }
+html[data-no-flex-gap='1'] .flex.flex-col.gap-1\.5 > * + * { margin-top: 0.375rem; }
+html[data-no-flex-gap='1'] .flex.flex-col.gap-2 > * + * { margin-top: 0.5rem; }
+html[data-no-flex-gap='1'] .flex.flex-col.gap-2\.5 > * + * { margin-top: 0.625rem; }
+html[data-no-flex-gap='1'] .flex.flex-col.gap-3 > * + * { margin-top: 0.75rem; }
+html[data-no-flex-gap='1'] .flex.flex-col.gap-4 > * + * { margin-top: 1rem; }
+html[data-no-flex-gap='1'] .flex.flex-col.gap-5 > * + * { margin-top: 1.25rem; }
+html[data-no-flex-gap='1'] .flex.flex-col.gap-6 > * + * { margin-top: 1.5rem; }
+
+html[data-no-flex-gap='1'] .flex.flex-wrap.gap-1 > * { margin-right: 0.25rem; margin-bottom: 0.25rem; }
+html[data-no-flex-gap='1'] .flex.flex-wrap.gap-1\.5 > * { margin-right: 0.375rem; margin-bottom: 0.375rem; }
+html[data-no-flex-gap='1'] .flex.flex-wrap.gap-2 > * { margin-right: 0.5rem; margin-bottom: 0.5rem; }
+html[data-no-flex-gap='1'] .flex.flex-wrap.gap-2\.5 > * { margin-right: 0.625rem; margin-bottom: 0.625rem; }
+html[data-no-flex-gap='1'] .flex.flex-wrap.gap-3 > * { margin-right: 0.75rem; margin-bottom: 0.75rem; }
+html[data-no-flex-gap='1'] .flex.flex-wrap.gap-4 > * { margin-right: 1rem; margin-bottom: 1rem; }
 

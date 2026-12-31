@@ -44,6 +44,8 @@ const PLATFORM_CATEGORY = '__platform__';
 const BILI_HUB_CATEGORY = '__bili__';
 const YOUTUBE_HUB_CATEGORY = '__youtube__';
 
+const IS_ANDROID_EXPORT = process.env.NEXT_PUBLIC_ANDROID_EXPORT === '1';
+
 const CATEGORIES = [
   { label: '电影', value: '电影' },
   { label: '剧集', value: '电视剧' },
@@ -54,8 +56,10 @@ const CATEGORIES = [
   { label: '平台热播', value: PLATFORM_CATEGORY },
   { label: '最新入库', value: LATEST_CATEGORY },
   { label: '影视解说', value: COMMENTARY_CATEGORY },
-  { label: 'B站精选', value: BILI_HUB_CATEGORY },
-  { label: 'YouTube', value: YOUTUBE_HUB_CATEGORY },
+  ...(IS_ANDROID_EXPORT ? [] : [
+    { label: 'B站精选', value: BILI_HUB_CATEGORY },
+    { label: 'YouTube', value: YOUTUBE_HUB_CATEGORY },
+  ]),
 ];
 
 type PlatformId = '腾讯视频' | '爱奇艺' | '优酷' | '芒果TV' | '哔哩哔哩' | 'Netflix';
@@ -200,7 +204,7 @@ function DoubanView({
         : initialCategory || '电影'
   );
   const [commentaryTab, setCommentaryTab] = useState<'drama' | 'movie'>(
-    initialCategory === COMMENTARY_CATEGORY ? 'movie' : 'drama'
+    IS_ANDROID_EXPORT || initialCategory === COMMENTARY_CATEGORY ? 'movie' : 'drama'
   );
   useEffect(() => {
     if (initialCustomCategory) {
@@ -215,7 +219,7 @@ function DoubanView({
     }
     if (initialCategory === RECAP_CATEGORY_ALIAS) {
       setCategory(COMMENTARY_CATEGORY);
-      setCommentaryTab('drama');
+      setCommentaryTab(IS_ANDROID_EXPORT ? 'movie' : 'drama');
       return;
     }
     if (initialCategory === COMMENTARY_CATEGORY) {
@@ -428,7 +432,7 @@ function DoubanView({
         </div>
       )}
 
-      {category === COMMENTARY_CATEGORY && (
+      {category === COMMENTARY_CATEGORY && !IS_ANDROID_EXPORT && (
         <div className="mb-3 inline-flex items-center gap-1 bg-chip rounded-lg p-0.5 text-xs">
           <TypeButton active={commentaryTab === 'drama'} onClick={() => setCommentaryTab('drama')}>
             剧集速看（全集解说）
@@ -473,7 +477,7 @@ function DoubanView({
                 });
               }}
               className={cn(
-                'ml-1 px-2 py-0.5 rounded border text-[11px] transition-colors shrink-0',
+                'ml-1 px-2 py-0.5 rounded border text-xs transition-colors shrink-0',
                 multiGenre
                   ? 'border-accent/50 bg-accent/15 text-accent font-medium'
                   : 'border-line text-faint hover:text-content'
@@ -870,7 +874,7 @@ function LatestSourcesView({
                 </FilterTag>
               ))}
             </div>
-            <span className="text-[11px] text-faint">
+            <span className="text-xs text-faint">
               按小类精准采集已启用资源站 · 点击直接播放
             </span>
           </div>
@@ -884,14 +888,14 @@ function LatestSourcesView({
                 </FilterTag>
               ))}
             </div>
-            <span className="text-[11px] text-faint">
+            <span className="text-xs text-faint">
               {`按采集站实时入库时间倒序 · 已聚合前 ${Math.min(activeSources.length, 8)} 个主力源`}
             </span>
           </div>
         ) : (
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-content font-medium">电影解说专区</span>
-            <span className="text-[11px] text-faint">
+            <span className="text-xs text-faint">
               自动聚合已启用源的「影视解说 / 电影解说」分类 · 点击直接秒播
             </span>
           </div>
@@ -986,7 +990,7 @@ function LatestSourcesView({
                     <div className="text-xs font-medium text-content truncate" title={item.title}>
                       {item.title}
                     </div>
-                    <div className="text-[11px] text-faint truncate mt-0.5">
+                    <div className="text-xs text-faint truncate mt-0.5">
                       {item.sourceName}
                       {item.year ? ` · ${item.year}` : ''}
                     </div>
@@ -1036,7 +1040,7 @@ function LatestSourcesView({
                     {item.title}
                   </div>
                   {(item.year || item.typeName) && (
-                    <div className="text-[11px] text-faint truncate mt-0.5">
+                    <div className="text-xs text-faint truncate mt-0.5">
                       {[item.year, item.typeName].filter(Boolean).join(' · ')}
                     </div>
                   )}
